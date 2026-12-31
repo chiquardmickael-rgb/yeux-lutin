@@ -71,9 +71,9 @@ adb("shell", "cmd uimode night yes")
 adb("shell", "svc bluetooth disable")
 time.sleep(2)
 
-# Une photo dans la galerie : la capture de l'accueil fait l'affaire.
-adb("shell", "screencap -p /sdcard/Pictures/essai.png")
-adb("shell", "am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Pictures/essai.png")
+# Une image de contrôle dans la galerie : quatre coins de couleurs différentes.
+adb("push", os.path.join(os.path.dirname(__file__), "mire.jpg"), "/sdcard/Pictures/mire.jpg")
+adb("shell", "am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Pictures/mire.jpg")
 
 adb("shell", f"am start -W -n {PKG}/.MainActivity")
 cherche("Figurine non connectée")
@@ -103,8 +103,10 @@ if photo is not None:
     capture("5_image_choisie")
     touche(cherche("Image 1"))
     cherche("Cadrer l’image")
-    adb("shell", "input swipe 540 900 700 1000 400")
-    capture("5b_cadrage")
+    adb("shell", "input swipe 540 900 840 900 500")
+    capture("5b_deplacee")
+    adb("shell", "input swipe 540 800 540 1050 500")
+    capture("5b_descendue")
     touche(cherche("Voir en entier"))
     capture("5c_en_entier")
     touche(cherche("Valider"))
