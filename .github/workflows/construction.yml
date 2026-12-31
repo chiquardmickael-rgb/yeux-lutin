@@ -1,0 +1,162 @@
+name: Construction
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "docs/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: construction-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  carte:
+    name: Programme ESP32-S3
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: arduino/setup-arduino-cli@v2
+      - name: Compiler comme l'IDE Arduino
+        run: |
+          URL=https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core update-index --additional-urls "$URL"
+          arduino-cli core install esp32:esp32@3.3.13 --additional-urls "$URL"
+          arduino-cli lib install "Adafruit GC9A01A" "Adafruit GFX Library" "Adafruit BusIO" JPEGDEC
+          arduino-cli compile --fqbn esp32:esp32:esp32s3:CDCOnBoot=cdc,FlashSize=4M,PartitionScheme=default --warnings default --output-dir sortie firmware/YeuxLutin
+          cp sortie/YeuxLutin.ino.merged.bin YeuxLutin-ESP32S3.bin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: carte
+          path: YeuxLutin-ESP32S3.bin
+
+  application:
+    name: Application Android
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      signed: ${{ steps.key.outputs.signed }}
+      name: ${{ steps.version.outputs.name }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Version
+        id: version
+        run: |
+          echo "name=$(sed -nE 's/^val appVersionName = "(.*)"/\1/p' app/build.gradle.kts)" >> "$GITHUB_OUTPUT"
+          echo "VERSION_CODE=${{ github.run_number }}" >> "$GITHUB_ENV"
+      - name: Clé de signature
+        id: key
+        env:
+          SECRET: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          STORE="$GITHUB_WORKSPACE/signature/lutin.p12"
+          if [ -n "$SECRET" ]; then
+            PASS=$(printf '%s' "$SECRET" | tr -d '[:space:]')
+            echo "::add-mask::$PASS"
+            export PASS
+            keytool -list -keystore "$STORE" -storepass:env PASS -alias lutin > /dev/null 2>&1 || { echo "::error::Le secret KEYSTORE_PASSWORD est mal recopié."; exit 1; }
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Secret KEYSTORE_PASSWORD absent : essais seulement, aucune version publiée."
+            # Clé jetable, pour l'essai sur émulateur. Cet APK n'est jamais publié.
+            STORE="$RUNNER_TEMP/essai.p12"
+            PASS=essai123
+            keytool -genkeypair -keystore "$STORE" -storetype PKCS12 -alias lutin -keyalg RSA -keysize 2048 -validity 30 -storepass "$PASS" -dname "CN=Essai"
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "SIGNING_STORE_FILE=$STORE" >> "$GITHUB_ENV"
+          echo "SIGNING_PASSWORD=$PASS" >> "$GITHUB_ENV"
+      - name: Tests, analyse et APK
+        run: ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleRelease --stacktrace
+      - name: Signature et permissions de l'APK
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk YeuxLutin.apk
+          TOOLS="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+          "$TOOLS/apksigner" verify --print-certs YeuxLutin.apk | tee certs.txt
+          if [ "${{ steps.key.outputs.signed }}" = true ]; then
+            grep -q "$(cat signature/certificat.sha256)" certs.txt || { echo "::error::L'APK n'est pas signé avec la clé du projet."; exit 1; }
+          fi
+          "$TOOLS/aapt2" dump badging YeuxLutin.apk > badging.txt
+          grep -E "^package|dkVersion|uses-permission" badging.txt
+          if grep uses-permission badging.txt | grep -vE "BLUETOOTH_(SCAN|CONNECT)|DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"; then
+            echo "::error::Une permission Android inattendue est apparue."; exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk
+          path: YeuxLutin.apk
+      - name: Rapports en cas d'échec
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rapports
+          path: "app/build/reports/"
+          if-no-files-found: ignore
+
+  essai:
+    name: Essai sur émulateur
+    needs: application
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: apk
+      - name: Activer KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: python3 .github/scripts/essai.py YeuxLutin.apk
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: captures
+          path: captures/
+          if-no-files-found: ignore
+
+  publication:
+    name: Publication
+    needs: [carte, application, essai]
+    if: needs.application.outputs.signed == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+          pattern: "{apk,carte}"
+      - name: Publier, puis retélécharger pour contrôle
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NAME: ${{ needs.application.outputs.name }}
+        run: |
+          TAG="v$NAME"
+          if gh release view "$TAG" > /dev/null 2>&1; then echo "$TAG est déjà publiée : rien n'est remplacé."; exit 0; fi
+          grep -q "^## $NAME " CHANGELOG.md || { echo "::error::CHANGELOG.md ne décrit pas la version $NAME."; exit 1; }
+          awk '/^## /{n++} n==1' CHANGELOG.md > notes.md
+          cp firmware/YeuxLutin/YeuxLutin.ino .
+          gh release create "$TAG" YeuxLutin.apk YeuxLutin.ino YeuxLutin-ESP32S3.bin --title "Yeux du lutin $NAME" --notes-file notes.md --target "$GITHUB_SHA" --latest
+          mkdir verif && gh release download --pattern YeuxLutin.apk --dir verif
+          cmp YeuxLutin.apk verif/YeuxLutin.apk

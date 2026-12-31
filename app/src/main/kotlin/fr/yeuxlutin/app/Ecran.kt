@@ -1,0 +1,342 @@
+package fr.yeuxlutin.app
+
+import android.graphics.Bitmap
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Bluetooth
+import androidx.compose.material.icons.rounded.BluetoothConnected
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import java.time.LocalTime
+
+@Composable
+fun Ecran(modele: Modele, avecBluetooth: (() -> Unit) -> Unit, ouvreGalerie: () -> Unit) {
+    val c = LocalCouleurs.current
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(c.background)
+            .drawBehind {
+                drawRect(
+                    Brush.radialGradient(
+                        listOf(c.glow.copy(alpha = 0.75f), Color.Transparent),
+                        center = Offset(size.width * 0.5f, size.height * 0.24f),
+                        radius = size.width * 1.05f
+                    )
+                )
+            }
+            .windowInsetsPadding(WindowInsets.safeDrawing),
+        contentAlignment = Alignment.TopCenter
+    ) {
+        Column(Modifier.widthIn(max = 640.dp).fillMaxSize()) {
+            Column(
+                Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Text(
+                    "Yeux du lutin",
+                    style = MaterialTheme.typography.headlineLarge,
+                    color = c.text,
+                    modifier = Modifier.padding(top = 20.dp).semantics { heading() }
+                )
+                Liaison(modele) { avecBluetooth(modele::connecte) }
+                Onglets(modele.onglet) { modele.onglet = it }
+                when (modele.onglet) {
+                    Onglet.YEUX -> PageYeux(modele)
+                    Onglet.IMAGES -> PageImages(modele, ouvreGalerie)
+                    Onglet.HEURE -> PageHeure()
+                }
+                Spacer(Modifier.height(4.dp))
+            }
+            Actions(modele, avecBluetooth, ouvreGalerie)
+        }
+    }
+}
+
+@Composable
+private fun Carte(contenu: @Composable ColumnScope.() -> Unit) {
+    val c = LocalCouleurs.current
+    val forme = RoundedCornerShape(24.dp)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(forme)
+            .background(c.card)
+            .border(1.dp, Brush.verticalGradient(listOf(c.cardEdge, c.cardEdge.copy(alpha = 0.06f))), forme)
+            .padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        content = contenu
+    )
+}
+
+@Composable
+private fun Texte(texte: String, couleur: Color = LocalCouleurs.current.muted) =
+    Text(texte, style = MaterialTheme.typography.bodyMedium, color = couleur)
+
+@Composable
+private fun Liaison(modele: Modele, connecte: () -> Unit) {
+    val c = LocalCouleurs.current
+    val relie by modele.lutin.relie.collectAsState()
+    val travail = modele.travail
+    Carte {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                if (relie) Icons.Rounded.BluetoothConnected else Icons.Rounded.Bluetooth,
+                contentDescription = null,
+                tint = if (relie) c.mint else c.muted,
+                modifier = Modifier.size(28.dp)
+            )
+            Column(Modifier.weight(1f).padding(horizontal = 14.dp).semantics { liveRegion = LiveRegionMode.Polite }) {
+                Text(if (relie) "Figurine connectée" else "Figurine non connectée", style = MaterialTheme.typography.titleMedium, color = c.text)
+                val detail = travail ?: modele.message
+                if (detail != null) Texte(detail, if (travail == null && modele.enPanne) c.coral else c.muted)
+            }
+        }
+        val avance = modele.avance
+        if (avance != null) LinearProgressIndicator(progress = { avance }, modifier = Modifier.fillMaxWidth())
+        else if (travail != null) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (!relie && travail == null) {
+            OutlinedButton(onClick = connecte, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Connecter la figurine") }
+        }
+    }
+}
+
+@Composable
+private fun Onglets(choisi: Onglet, choisit: (Onglet) -> Unit) {
+    val c = LocalCouleurs.current
+    val pilule = RoundedCornerShape(50)
+    Row(
+        Modifier.fillMaxWidth().clip(pilule).background(c.card).border(1.dp, c.cardEdge, pilule).padding(4.dp).selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        for (o in Onglet.entries) {
+            val actif = o == choisi
+            Row(
+                Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .clip(pilule)
+                    .background(if (actif) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
+                    .selectable(selected = actif, role = Role.Tab) { choisit(o) }
+                    .padding(horizontal = 6.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val couleur = if (actif) MaterialTheme.colorScheme.onSecondaryContainer else c.muted
+                Icon(icone(o), contentDescription = null, tint = couleur, modifier = Modifier.size(20.dp))
+                Text(o.titre, style = MaterialTheme.typography.labelLarge, color = couleur, maxLines = 1, modifier = Modifier.padding(start = 6.dp))
+            }
+        }
+    }
+}
+
+private fun icone(o: Onglet): ImageVector = when (o) {
+    Onglet.YEUX -> Icons.Rounded.Visibility
+    Onglet.IMAGES -> Icons.Rounded.Image
+    Onglet.HEURE -> Icons.Rounded.Schedule
+}
+
+@Composable
+private fun PageYeux(modele: Modele) {
+    val apercus by produceState<List<ImageBitmap>?>(null) {
+        value = withContext(Dispatchers.Default) {
+            Yeux.noms.indices.map { Bitmap.createBitmap(Yeux.dessine(it), Yeux.COTE, Yeux.COTE, Bitmap.Config.ARGB_8888).asImageBitmap() }
+        }
+    }
+    Texte("Touche une paire d’yeux pour l’afficher en continu. Touche-en plusieurs : elles défilent en boucle, 10 s chacune, dans l’ordre choisi.")
+    for (rangee in Yeux.noms.indices.chunked(3)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            for (numero in rangee) Paire(numero, apercus?.get(numero), modele.choisis.indexOf(numero) + 1, Modifier.weight(1f)) { modele.bascule(numero) }
+            repeat(3 - rangee.size) { Spacer(Modifier.weight(1f)) }
+        }
+    }
+}
+
+@Composable
+private fun Paire(numero: Int, image: ImageBitmap?, rang: Int, modifier: Modifier, bascule: () -> Unit) {
+    val c = LocalCouleurs.current
+    Column(
+        modifier
+            .clip(RoundedCornerShape(20.dp))
+            .toggleable(value = rang > 0, role = Role.Checkbox) { bascule() }
+            .semantics { stateDescription = if (rang > 0) "Choisie, numéro $rang" else "Non choisie" }
+            .padding(4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box {
+            Rond(image, if (rang > 0) c.mint else c.cardEdge, if (rang > 0) 3 else 1)
+            if (rang > 0) {
+                Box(Modifier.align(Alignment.TopEnd).size(26.dp).background(c.mint, CircleShape), contentAlignment = Alignment.Center) {
+                    Text("$rang", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onPrimary)
+                }
+            }
+        }
+        Text(Yeux.noms[numero], style = MaterialTheme.typography.bodySmall, color = c.text, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 6.dp))
+    }
+}
+
+/** Aperçu rond, comme l'écran de la figurine. */
+@Composable
+private fun Rond(image: ImageBitmap?, bord: Color, epaisseur: Int, description: String? = null, modifier: Modifier = Modifier) {
+    Box(modifier.fillMaxWidth().aspectRatio(1f).clip(CircleShape).background(Color.Black).border(epaisseur.dp, bord, CircleShape)) {
+        if (image != null) Image(image, contentDescription = description, modifier = Modifier.fillMaxSize())
+    }
+}
+
+@Composable
+private fun PageImages(modele: Modele, ouvreGalerie: () -> Unit) {
+    val c = LocalCouleurs.current
+    Texte("Une image reste affichée. Plusieurs images défilent en boucle, 4 s chacune. L’écran étant rond, seul le centre est visible.")
+    if (modele.photos.isEmpty()) {
+        Carte {
+            Texte("Aucune image choisie. Tu peux en prendre jusqu’à ${Protocole.MAX_PHOTOS}.", c.text)
+            OutlinedButton(onClick = ouvreGalerie, enabled = modele.travail == null, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(20.dp))
+                Text("Ouvrir la galerie", modifier = Modifier.padding(start = 8.dp))
+            }
+        }
+    }
+    modele.photos.toList().withIndex().chunked(3).forEach { rangee ->
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            for ((i, photo) in rangee) Rond(remember(photo) { photo.image.asImageBitmap() }, c.cardEdge, 1, "Image ${i + 1}", Modifier.weight(1f))
+            repeat(3 - rangee.size) { Spacer(Modifier.weight(1f)) }
+        }
+    }
+}
+
+@Composable
+private fun PageHeure() {
+    val c = LocalCouleurs.current
+    var heure by remember { mutableStateOf(LocalTime.now()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            heure = LocalTime.now()
+            delay(1000L - heure.nano / 1_000_000)
+        }
+    }
+    Texte("La figurine reprend l’heure du téléphone. Les points du tour s’allument au fil des secondes.")
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        val texte = "%02d:%02d".format(heure.hour, heure.minute)
+        Box(
+            Modifier.size(220.dp).clip(CircleShape).background(Color.Black).border(1.dp, c.cardEdge, CircleShape).drawBehind {
+                val r = size.minDimension / 2
+                for (i in 0 until 60) {
+                    val a = Math.toRadians(i * 6.0)
+                    drawCircle(
+                        if (i <= heure.second) Color(0xFF3DF5C0) else Color(0xFF182C40),
+                        radius = r * if (i % 5 == 0) 0.027f else 0.015f,
+                        center = Offset(center.x + (r * 0.92 * Math.sin(a)).toFloat(), center.y - (r * 0.92 * Math.cos(a)).toFloat())
+                    )
+                }
+            }.semantics { contentDescription = "Aperçu de l’heure : $texte" },
+            contentAlignment = Alignment.Center
+        ) {
+            // Taille fixe : c'est une image de l'écran, pas un texte à lire.
+            Text(texte, style = MaterialTheme.typography.headlineLarge.copy(fontSize = 52.sp, lineHeight = 60.sp), color = Color(0xFFEAF4FB), maxLines = 1)
+        }
+    }
+    Texte("Si la figurine est débranchée, elle oublie l’heure : ouvre l’application pour la remettre à l’heure.")
+}
+
+@Composable
+private fun Actions(modele: Modele, avecBluetooth: (() -> Unit) -> Unit, ouvreGalerie: () -> Unit) {
+    val libre = modele.travail == null
+    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        when (modele.onglet) {
+            Onglet.YEUX -> {
+                val n = modele.choisis.size
+                val titre = when (n) {
+                    0 -> "Choisis au moins une paire d’yeux"
+                    1 -> "Afficher : ${Yeux.noms[modele.choisis[0]]}"
+                    else -> "Afficher les $n paires en boucle"
+                }
+                Principal(titre, libre && n > 0) { avecBluetooth(modele::afficheYeux) }
+                Second("Expressions au hasard", libre) { avecBluetooth(modele::afficheHasard) }
+            }
+            Onglet.IMAGES -> {
+                val n = modele.photos.size
+                val titre = when (n) {
+                    0 -> "Choisis au moins une image"
+                    1 -> "Afficher l’image"
+                    else -> "Afficher les $n images en boucle"
+                }
+                Principal(titre, libre && n > 0) { avecBluetooth(modele::affichePhotos) }
+                if (n > 0) Second("Changer d’images", libre, ouvreGalerie)
+            }
+            Onglet.HEURE -> Principal("Afficher l’heure", libre) { avecBluetooth(modele::afficheHeure) }
+        }
+    }
+}
+
+@Composable
+private fun Principal(titre: String, actif: Boolean, action: () -> Unit) =
+    Button(onClick = action, enabled = actif, modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp)) { Text(titre) }
+
+@Composable
+private fun Second(titre: String, actif: Boolean, action: () -> Unit) =
+    OutlinedButton(onClick = action, enabled = actif, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(titre) }
