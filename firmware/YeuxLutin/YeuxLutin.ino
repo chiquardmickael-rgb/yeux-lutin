@@ -121,6 +121,7 @@ struct Choix {
 };
 Choix choix = { M_HASARD, 0, { 0 }, 0, 0 };
 Preferences memoire;
+struct Ordre { uint8_t taille; uint8_t o[24]; };   // message recu du telephone
 int modeAffiche = -1;                      // -1 : ecran a refaire
 int rang = 0;                              // position dans la boucle
 
@@ -509,7 +510,6 @@ enum { O_HASARD = 0x01, O_YEUX = 0x02, O_HEURE = 0x03, O_REGLE_HEURE = 0x04,
        O_ALBUM = 0x10, O_PHOTO = 0x11, O_PHOTO_FIN = 0x12, O_ALBUM_FIN = 0x13 };
 enum { REP_OK = 0, REP_REFUS = 1, REP_ABIMEE = 2, REP_MEMOIRE = 3 };
 
-struct Ordre { uint8_t taille; uint8_t o[24]; };
 QueueHandle_t      ordres;                 // du Bluetooth vers la boucle principale
 BLECharacteristic *carReponse, *carEtat;
 volatile bool      relancePub = false;
