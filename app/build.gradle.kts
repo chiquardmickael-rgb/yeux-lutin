@@ -4,7 +4,7 @@ plugins {
 }
 
 // Version lue par la compilation GitHub pour nommer la publication.
-val appVersionName = "1.0.0"
+val appVersionName = "1.1.0"
 
 // Le mot de passe vient d'un secret GitHub. Sans lui, l'APK n'est jamais publié.
 val signingStoreFile: String? = System.getenv("SIGNING_STORE_FILE")

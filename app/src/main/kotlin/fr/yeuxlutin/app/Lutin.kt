@@ -25,12 +25,12 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
-import java.time.LocalTime
+import java.time.LocalDateTime
 import java.util.UUID
 import kotlin.coroutines.resume
 
 /** Panne à montrer telle quelle à l'utilisateur. */
-class Panne(message: String) : Exception(message)
+open class Panne(message: String) : Exception(message)
 
 /** Liaison Bluetooth avec la figurine. Les appels se suivent : un seul échange à la fois. */
 @SuppressLint("MissingPermission") // La permission est contrôlée par MainActivity avant tout appel.
@@ -115,7 +115,7 @@ class Lutin(private val contexte: Context) {
                 ?: throw Panne("Le programme de la figurine n’est pas à jour.")
             attends { g.writeDescriptor(abonnement, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) == BluetoothStatusCodes.SUCCESS }
             etatRelie.value = true
-            ordre(Protocole.regleHeure(LocalTime.now().toSecondOfDay()))
+            ordre(Protocole.regleHeure(LocalDateTime.now()))
         } catch (e: Exception) {
             ferme()
             throw e
@@ -187,11 +187,12 @@ class Lutin(private val contexte: Context) {
             0 -> Unit
             2 -> throw PhotoAbimee()
             3 -> throw Panne("La mémoire de la figurine est pleine ou abîmée.")
-            else -> throw Panne("La figurine a refusé cette demande.")
+            else -> throw Refus()
         }
     }
 
     private class PhotoAbimee : Exception()
+    private class Refus : Panne("La figurine a refusé cette demande.")
 
     suspend fun etat(): Protocole.Etat? = verrou.withLock {
         val c = caracteristique(Protocole.ETAT)
@@ -202,8 +203,17 @@ class Lutin(private val contexte: Context) {
     suspend fun yeux(numeros: List<Int>) = verrou.withLock { ordre(Protocole.yeux(numeros)) }
 
     suspend fun heure() = verrou.withLock {
-        ordre(Protocole.regleHeure(LocalTime.now().toSecondOfDay()))
+        ordre(Protocole.regleHeure(LocalDateTime.now()))
         ordre(Protocole.heure())
+    }
+
+    suspend fun nouvelAn(essai: Boolean) = verrou.withLock {
+        ordre(Protocole.regleHeure(LocalDateTime.now()))
+        try {
+            ordre(if (essai) Protocole.essaiNouvelAn() else Protocole.nouvelAn())
+        } catch (_: Refus) {
+            throw Panne("La figurine ne connaît pas encore ce mode : téléverse d’abord le nouveau programme sur la carte.")
+        }
     }
 
     /** Envoie l'album. L'ancien reste affiché tant que le nouveau n'est pas complet. */

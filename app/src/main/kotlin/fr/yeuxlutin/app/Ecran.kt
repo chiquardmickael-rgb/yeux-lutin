@@ -1,9 +1,13 @@
 package fr.yeuxlutin.app
 
 import android.graphics.Bitmap
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,6 +35,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.BluetoothConnected
+import androidx.compose.material.icons.rounded.Celebration
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Schedule
@@ -40,6 +45,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -56,9 +62,11 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -67,12 +75,19 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import java.time.LocalDateTime
 import java.time.LocalTime
+import kotlin.math.ln
+import kotlin.math.pow
+import kotlin.math.roundToInt
 
 @Composable
 fun Ecran(modele: Modele, avecBluetooth: (() -> Unit) -> Unit, ouvreGalerie: () -> Unit) {
@@ -93,6 +108,11 @@ fun Ecran(modele: Modele, avecBluetooth: (() -> Unit) -> Unit, ouvreGalerie: () 
             .windowInsetsPadding(WindowInsets.safeDrawing),
         contentAlignment = Alignment.TopCenter
     ) {
+        val rang = modele.aCadrer
+        if (rang != null && rang in modele.photos.indices) {
+            PageCadrage(modele.photos[rang], rang, modele.photos.size, valide = { modele.cadre(rang, it); modele.aCadrer = null }) { modele.aCadrer = null }
+            return@Box
+        }
         Column(Modifier.widthIn(max = 640.dp).fillMaxSize()) {
             Column(
                 Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
@@ -110,6 +130,7 @@ fun Ecran(modele: Modele, avecBluetooth: (() -> Unit) -> Unit, ouvreGalerie: () 
                     Onglet.YEUX -> PageYeux(modele)
                     Onglet.IMAGES -> PageImages(modele, ouvreGalerie)
                     Onglet.HEURE -> PageHeure()
+                    Onglet.NOUVEL_AN -> PageNouvelAn()
                 }
                 Spacer(Modifier.height(4.dp))
             }
@@ -169,27 +190,28 @@ private fun Liaison(modele: Modele, connecte: () -> Unit) {
 @Composable
 private fun Onglets(choisi: Onglet, choisit: (Onglet) -> Unit) {
     val c = LocalCouleurs.current
-    val pilule = RoundedCornerShape(50)
+    val forme = RoundedCornerShape(20.dp)
+    val cadre = RoundedCornerShape(24.dp)
     Row(
-        Modifier.fillMaxWidth().clip(pilule).background(c.card).border(1.dp, c.cardEdge, pilule).padding(4.dp).selectableGroup(),
+        Modifier.fillMaxWidth().clip(cadre).background(c.card).border(1.dp, c.cardEdge, cadre).padding(4.dp).selectableGroup(),
         horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         for (o in Onglet.entries) {
             val actif = o == choisi
-            Row(
+            Column(
                 Modifier
                     .weight(1f)
-                    .heightIn(min = 48.dp)
-                    .clip(pilule)
+                    .heightIn(min = 60.dp)
+                    .clip(forme)
                     .background(if (actif) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
                     .selectable(selected = actif, role = Role.Tab) { choisit(o) }
-                    .padding(horizontal = 6.dp),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(horizontal = 4.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 val couleur = if (actif) MaterialTheme.colorScheme.onSecondaryContainer else c.muted
-                Icon(icone(o), contentDescription = null, tint = couleur, modifier = Modifier.size(20.dp))
-                Text(o.titre, style = MaterialTheme.typography.labelLarge, color = couleur, maxLines = 1, modifier = Modifier.padding(start = 6.dp))
+                Icon(icone(o), contentDescription = null, tint = couleur, modifier = Modifier.size(22.dp))
+                Text(o.titre, style = MaterialTheme.typography.labelMedium, color = couleur, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 3.dp))
             }
         }
     }
@@ -199,6 +221,7 @@ private fun icone(o: Onglet): ImageVector = when (o) {
     Onglet.YEUX -> Icons.Rounded.Visibility
     Onglet.IMAGES -> Icons.Rounded.Image
     Onglet.HEURE -> Icons.Rounded.Schedule
+    Onglet.NOUVEL_AN -> Icons.Rounded.Celebration
 }
 
 @Composable
@@ -242,16 +265,16 @@ private fun Paire(numero: Int, image: ImageBitmap?, rang: Int, modifier: Modifie
 
 /** Aperçu rond, comme l'écran de la figurine. */
 @Composable
-private fun Rond(image: ImageBitmap?, bord: Color, epaisseur: Int, description: String? = null, modifier: Modifier = Modifier) {
-    Box(modifier.fillMaxWidth().aspectRatio(1f).clip(CircleShape).background(Color.Black).border(epaisseur.dp, bord, CircleShape)) {
-        if (image != null) Image(image, contentDescription = description, modifier = Modifier.fillMaxSize())
+private fun Rond(image: ImageBitmap?, bord: Color, epaisseur: Int) {
+    Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(CircleShape).background(Color.Black).border(epaisseur.dp, bord, CircleShape)) {
+        if (image != null) Image(image, contentDescription = null, modifier = Modifier.fillMaxSize())
     }
 }
 
 @Composable
 private fun PageImages(modele: Modele, ouvreGalerie: () -> Unit) {
     val c = LocalCouleurs.current
-    Texte("Une image reste affichée. Plusieurs images défilent en boucle, 4 s chacune. L’écran étant rond, seul le centre est visible.")
+    Texte("Une image reste affichée. Plusieurs images défilent en boucle, 4 s chacune.")
     if (modele.photos.isEmpty()) {
         Carte {
             Texte("Aucune image choisie. Tu peux en prendre jusqu’à ${Protocole.MAX_PHOTOS}.", c.text)
@@ -261,11 +284,141 @@ private fun PageImages(modele: Modele, ouvreGalerie: () -> Unit) {
             }
         }
     }
+    if (modele.photos.isEmpty()) return
+    Texte("Touche une image pour la déplacer ou zoomer. Ou règle-les toutes d’un coup :", c.text)
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Reglage("Remplir le rond", Modifier.weight(1f)) { modele.cadreTout(Cadrage::remplit) }
+        Reglage("Voir en entier", Modifier.weight(1f)) { modele.cadreTout(Cadrage::entiere) }
+    }
     modele.photos.toList().withIndex().chunked(3).forEach { rangee ->
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            for ((i, photo) in rangee) Rond(remember(photo) { photo.image.asImageBitmap() }, c.cardEdge, 1, "Image ${i + 1}", Modifier.weight(1f))
+            for ((i, photo) in rangee) {
+                ImageCadree(
+                    photo.image,
+                    photo.cadrage,
+                    Modifier
+                        .weight(1f)
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button, onClickLabel = "Cadrer") { modele.aCadrer = i }
+                        .semantics { contentDescription = "Image ${i + 1}" }
+                )
+            }
             repeat(3 - rangee.size) { Spacer(Modifier.weight(1f)) }
         }
+    }
+}
+
+@Composable
+private fun Reglage(titre: String, modifier: Modifier, action: () -> Unit) =
+    OutlinedButton(onClick = action, modifier = modifier.heightIn(min = 48.dp)) { Text(titre, textAlign = TextAlign.Center) }
+
+/** L'image telle que l'écran rond la montrera. */
+@Composable
+private fun ImageCadree(image: Bitmap, cadrage: Cadrage, modifier: Modifier = Modifier) {
+    val dessin = remember(image) { image.asImageBitmap() }
+    val bord = LocalCouleurs.current.cardEdge
+    Canvas(modifier.aspectRatio(1f).clip(CircleShape).background(Color.Black).border(1.dp, bord, CircleShape)) {
+        val k = size.width / Protocole.COTE
+        val l = image.width * cadrage.echelle * k
+        val h = image.height * cadrage.echelle * k
+        drawImage(
+            dessin,
+            dstOffset = IntOffset((center.x + cadrage.dx * k - l / 2).roundToInt(), (center.y + cadrage.dy * k - h / 2).roundToInt()),
+            dstSize = IntSize(l.roundToInt().coerceAtLeast(1), h.roundToInt().coerceAtLeast(1)),
+            filterQuality = FilterQuality.Medium
+        )
+    }
+}
+
+@Composable
+private fun PageCadrage(photo: Photo, rang: Int, nombre: Int, valide: (Cadrage) -> Unit, annule: () -> Unit) {
+    val c = LocalCouleurs.current
+    val taille = photo.taille
+    var cadrage by remember(rang) { mutableStateOf(photo.cadrage) }
+    val minimum = Cadrage.minimum(taille)
+    val etendue = Cadrage.maximum(taille) / minimum
+    BackHandler(onBack = annule)
+    Column(Modifier.widthIn(max = 640.dp).fillMaxSize()) {
+        Column(
+            Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                if (nombre > 1) "Cadrer l’image ${rang + 1} sur $nombre" else "Cadrer l’image",
+                style = MaterialTheme.typography.headlineSmall,
+                color = c.text,
+                modifier = Modifier.fillMaxWidth().padding(top = 20.dp).semantics { heading() }
+            )
+            Text(
+                "Glisse un doigt pour déplacer l’image, écarte ou pince deux doigts pour zoomer.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = c.muted,
+                modifier = Modifier.fillMaxWidth()
+            )
+            ImageCadree(
+                photo.image,
+                cadrage,
+                Modifier
+                    .widthIn(max = 360.dp)
+                    .fillMaxWidth()
+                    .pointerInput(rang) {
+                        val k = Protocole.COTE.toFloat() / size.width
+                        detectTransformGestures { centre, deplacement, zoom, _ ->
+                            cadrage = cadrage.bouge(taille, zoom, centre.x * k - 120, centre.y * k - 120, deplacement.x * k, deplacement.y * k)
+                        }
+                    }
+                    .semantics { contentDescription = "Aperçu de l’écran rond" }
+            )
+            Column(Modifier.fillMaxWidth()) {
+                Texte("Zoom", c.text)
+                Slider(
+                    value = ln(cadrage.echelle / minimum) / ln(etendue),
+                    onValueChange = { cadrage = cadrage.bouge(taille, minimum * etendue.pow(it) / cadrage.echelle, 0f, 0f, 0f, 0f) },
+                    modifier = Modifier.semantics { contentDescription = "Zoom" }
+                )
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Reglage("Remplir le rond", Modifier.weight(1f)) { cadrage = Cadrage.remplit(taille) }
+                Reglage("Voir en entier", Modifier.weight(1f)) { cadrage = Cadrage.entiere(taille) }
+            }
+        }
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Principal("Valider", true) { valide(cadrage) }
+            Second("Annuler", true, annule)
+        }
+    }
+}
+
+@Composable
+private fun PageNouvelAn() {
+    val c = LocalCouleurs.current
+    var fete by remember { mutableStateOf(NouvelAn(LocalDateTime.now())) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            fete = NouvelAn(LocalDateTime.now())
+            delay(1000)
+        }
+    }
+    Carte {
+        Text("Passage à ${fete.annee}", style = MaterialTheme.typography.titleMedium, color = c.text)
+        Texte(fete.attente?.let { "Minuit dans $it." } ?: "C’est la fête : la figurine affiche le message.")
+    }
+    Carte {
+        Etape("Maintenant", "L’heure s’affiche.")
+        Etape("30 s avant minuit", "Le décompte commence, en gros.")
+        Etape("Minuit", "Feux d’artifice pendant 30 s.")
+        Etape("Ensuite", "« Joyeuse année ${fete.annee} » reste affiché.")
+    }
+    Texte("Une fois le mode activé, le téléphone n’est plus utile. Laisse la figurine branchée : si le courant est coupé, rouvre l’application pour lui redonner l’heure.")
+}
+
+@Composable
+private fun Etape(quand: String, quoi: String) {
+    val c = LocalCouleurs.current
+    Column {
+        Text(quand, style = MaterialTheme.typography.labelLarge, color = c.mint)
+        Texte(quoi, c.text)
     }
 }
 
@@ -329,6 +482,10 @@ private fun Actions(modele: Modele, avecBluetooth: (() -> Unit) -> Unit, ouvreGa
                 if (n > 0) Second("Changer d’images", libre, ouvreGalerie)
             }
             Onglet.HEURE -> Principal("Afficher l’heure", libre) { avecBluetooth(modele::afficheHeure) }
+            Onglet.NOUVEL_AN -> {
+                Principal("Activer le mode Nouvel An", libre) { avecBluetooth(modele::afficheNouvelAn) }
+                Second("Voir un essai de 50 s", libre) { avecBluetooth(modele::essaieNouvelAn) }
+            }
         }
     }
 }

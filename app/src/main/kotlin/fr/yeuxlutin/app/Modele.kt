@@ -13,7 +13,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-enum class Onglet(val titre: String) { YEUX("Yeux"), IMAGES("Images"), HEURE("Heure") }
+enum class Onglet(val titre: String) { YEUX("Yeux"), IMAGES("Images"), HEURE("Heure"), NOUVEL_AN("Nouvel An") }
 
 class Modele(application: Application) : AndroidViewModel(application) {
     val lutin = Lutin(application)
@@ -21,6 +21,17 @@ class Modele(application: Application) : AndroidViewModel(application) {
     var onglet by mutableStateOf(Onglet.YEUX)
     val choisis = mutableStateListOf<Int>()
     val photos = mutableStateListOf<Photo>()
+
+    /** Image en cours de cadrage : son rang dans la liste. */
+    var aCadrer by mutableStateOf<Int?>(null)
+
+    fun cadre(rang: Int, cadrage: Cadrage) {
+        photos[rang] = photos[rang].copy(cadrage = cadrage)
+    }
+
+    fun cadreTout(cadrage: (Cadrage.Taille) -> Cadrage) {
+        for (i in photos.indices) cadre(i, cadrage(photos[i].taille))
+    }
 
     /** Travail en cours, en clair. Vide : rien. */
     var travail by mutableStateOf<String?>(null)
@@ -62,11 +73,22 @@ class Modele(application: Application) : AndroidViewModel(application) {
         decris(Protocole.Etat(Protocole.Mode.HEURE, 0, emptyList()))
     }
 
+    fun afficheNouvelAn() = agis("Envoi…") {
+        lutin.nouvelAn(essai = false)
+        decris(Protocole.Etat(Protocole.Mode.NOUVEL_AN, 0, emptyList()))
+    }
+
+    fun essaieNouvelAn() = agis("Envoi…") {
+        lutin.nouvelAn(essai = true)
+        "Regarde la figurine : l’essai dure 50 secondes."
+    }
+
     fun affichePhotos() {
         val liste = photos.toList()
         if (liste.isEmpty()) return
         agis("Envoi des images…") {
-            lutin.photos(liste.map { it.jpeg }) { avance = it }
+            val jpegs = withContext(Dispatchers.Default) { liste.map(Photos::jpeg) }
+            lutin.photos(jpegs) { avance = it }
             decris(Protocole.Etat(Protocole.Mode.PHOTOS, liste.size, emptyList()))
         }
     }
@@ -124,6 +146,7 @@ class Modele(application: Application) : AndroidViewModel(application) {
         }
         Protocole.Mode.PHOTOS -> if (e.photos == 1) "Elle affiche une image." else "Elle affiche ${e.photos} images, 4 s chacune."
         Protocole.Mode.HEURE -> "Elle affiche l’heure."
+        Protocole.Mode.NOUVEL_AN -> "Elle est prête pour le Nouvel An."
     }
 
     override fun onCleared() = lutin.ferme()

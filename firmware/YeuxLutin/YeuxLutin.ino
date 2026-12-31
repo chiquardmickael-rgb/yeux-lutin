@@ -107,11 +107,11 @@ float    larmeR = 0, larmeY = 0, larmeY0 = 0;
 uint32_t larmeDebut = 0;
 
 int      ancienHaut[2] = { 240, 240 }, ancienBas[2] = { -1, -1 };
-uint16_t tampon[LARGEUR * 240];            // image d'un oeil (46 Ko)
+uint16_t tampon[120 * 240];                // image d'un oeil, ou ecran entier en 256 couleurs
 uint16_t fine[FIN][LARGEUR * FIN];         // une ligne en haute definition
 
 // ------------------------------------------- Ce que le telephone a demande
-enum { M_HASARD, M_YEUX, M_PHOTOS, M_HEURE };
+enum { M_HASARD, M_YEUX, M_PHOTOS, M_HEURE, M_NOUVEL_AN };
 struct Choix {
   uint8_t mode;
   uint8_t nbYeux;
@@ -121,6 +121,9 @@ struct Choix {
 };
 Choix choix = { M_HASARD, 0, { 0 }, 0, 0 };
 Preferences memoire;
+struct Fusee { float x, y, vy, but; uint8_t teinte; bool active; };
+struct Etincelle { float x, y, vx, vy; float vie; uint8_t teinte; };
+struct Lettre { uint8_t code; uint16_t debut; uint8_t l, h; int8_t x, y; uint8_t avance; };   // dessin d'une lettre
 struct Ordre { uint8_t taille; uint8_t o[24]; };   // message recu du telephone
 int modeAffiche = -1;                      // -1 : ecran a refaire
 int rang = 0;                              // position dans la boucle
@@ -419,11 +422,11 @@ void affichePhotos(uint32_t t) {
 // Le telephone envoie son heure locale a chaque connexion. Le compteur de
 // l'ESP32 la fait avancer ensuite ; elle est perdue a la coupure du courant.
 bool    heureConnue = false;
-int64_t heureRecue = 0, compteurRecu = 0;
+int64_t heureRecue = 0, compteurRecu = 0;  // en microsecondes
 int     chiffreAffiche[4], secondeAffichee;
 
 uint32_t secondesDuJour() {
-  return (uint32_t)((heureRecue + (esp_timer_get_time() - compteurRecu) / 1000000) % 86400);
+  return (uint32_t)((heureRecue + esp_timer_get_time() - compteurRecu) / 1000000 % 86400);
 }
 
 float distanceTrait(float x, float y, float ax, float ay, float bx, float by) {
@@ -444,21 +447,25 @@ const float CH_L = 28, CH_H = 32, CH_E = 5.5;      // chiffre : largeur, demi-ha
 const int   CH_X[4] = { 28, 76, 136, 184 }, CH_Y = 88, MARGE = 7;
 const uint16_t CLAIR = 0xEFBF, MENTHE = 0x3FB8, DISCRET = 0x1968;
 
-void dessineChiffre(int place, int valeur) {
-  // segments a b c d e f g, comme un reveil mais aux bouts ronds
+// Segments a b c d e f g, comme un reveil mais aux bouts ronds
+void dessineSegments(int valeur, int px, int py, float larg, float haut, float ep, int marge, uint16_t c) {
   static const uint8_t SEGMENTS[10] = { 0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F };
   static const uint8_t T[7][4] = { {0,0,1,0}, {1,0,1,1}, {1,1,1,2}, {0,2,1,2}, {0,1,0,2}, {0,0,0,1}, {0,1,1,1} };
-  const int w = (int)CH_L + 2 * MARGE, h = (int)(2 * CH_H) + 2 * MARGE;
+  const int w = (int)larg + 2 * marge, h = (int)(2 * haut) + 2 * marge;
   for (int y = 0; y < h; y++)
     for (int x = 0; x < w; x++) {
       float d = 99;
       for (int i = 0; i < 7; i++)
         if (SEGMENTS[valeur] >> i & 1)
-          d = fminf(d, distanceTrait(x - MARGE, y - MARGE, T[i][0] * CH_L, T[i][1] * CH_H, T[i][2] * CH_L, T[i][3] * CH_H));
-      float k = CH_E + 0.5f - d;
-      tampon[y * w + x] = melange(NOIR, CLAIR, k < 0 ? 0 : k > 1 ? 1 : k);
+          d = fminf(d, distanceTrait(x - marge, y - marge, T[i][0] * larg, T[i][1] * haut, T[i][2] * larg, T[i][3] * haut));
+      float k = ep + 0.5f - d;
+      tampon[y * w + x] = melange(NOIR, c, k < 0 ? 0 : k > 1 ? 1 : k);
     }
-  envoieZone(CH_X[place] - MARGE, CH_Y - MARGE, w, h);
+  envoieZone(px - marge, py - marge, w, h);
+}
+
+void dessineChiffre(int place, int valeur) {
+  dessineSegments(valeur, CH_X[place], CH_Y, CH_L, CH_H, CH_E, MARGE, CLAIR);
 }
 
 void dessinePoint(float cx, float cy, float r, uint16_t c) {
@@ -498,6 +505,358 @@ void afficheHeure() {
   secondeAffichee = s;
 }
 
+// -------------------------------------------------------------- Nouvel An
+// Heure normale, decompte des 30 dernieres secondes, 30 s de feux d'artifice,
+// puis le message pendant toute la journee du 1er janvier.
+const int DECOMPTE = 30, FEUX = 30;        // secondes
+int64_t  minuitRecu = 0;                   // du telephone : microsecondes avant minuit (negatif apres)
+int      annee = 0;                        // annee a feter ; 0 : inconnue
+bool     essai = false;                    // apercu demande par le telephone
+int64_t  essaiDebut = 0;
+enum { P_RIEN, P_HEURE, P_DECOMPTE, P_FEUX, P_MESSAGE };
+int      phase = P_RIEN, nombreAffiche = -1;
+
+const uint16_t CORAIL = 0xFB8C;
+
+// Lettres du message, tirees de la police Space Grotesk (licence OFL 1.1).
+// Transparence sur 4 bits, 8 pixels par nombre.
+const Lettre LETTRES[] = {
+  { 74, 0, 25, 30, 0, 12, 25 },
+  { 111, 94, 25, 22, 0, 20, 25 },
+  { 121, 163, 25, 28, 0, 21, 25 },
+  { 101, 251, 24, 22, 0, 20, 24 },
+  { 117, 317, 25, 21, 0, 21, 25 },
+  { 115, 383, 21, 22, 0, 20, 21 },
+  { 97, 441, 24, 22, 0, 20, 24 },
+  { 110, 507, 25, 21, 0, 20, 25 },
+  { 233, 573, 24, 30, 0, 12, 24 },
+  { 48, 663, 27, 31, 0, 11, 27 },
+  { 49, 768, 19, 29, 0, 12, 19 },
+  { 50, 837, 24, 30, 0, 11, 24 },
+  { 51, 927, 25, 30, 0, 12, 25 },
+  { 52, 1021, 26, 29, 0, 12, 26 },
+  { 53, 1116, 25, 30, 0, 12, 25 },
+  { 54, 1210, 25, 31, 0, 11, 25 },
+  { 55, 1307, 23, 29, 0, 12, 23 },
+  { 56, 1391, 25, 31, 0, 11, 25 },
+  { 57, 1488, 25, 31, 0, 11, 25 },
+};
+const uint32_t PIXELS_LETTRES[] = {
+  0x0, 0xFFFFFFF0, 0xFFFFFFF, 0x0, 0xFFFFFF00, 0xFFFFFFFF, 0x0, 0xFFFFF000, 0xFFFFFFFF, 0xF, 0xFFFF0000, 0xFFFFFFFF,
+  0xFF, 0x99900000, 0xAFFFFF99, 0x999, 0x0, 0xFFFFF000, 0x3, 0x0, 0xFFFF0000, 0x3F, 0x0, 0xFFF00000,
+  0x3FF, 0x0, 0xFF000000, 0x3FFF, 0x0, 0xF0000000, 0x3FFFF, 0x0, 0x0, 0x3FFFFF, 0x0, 0x0,
+  0x3FFFFF0, 0x0, 0x0, 0x3FFFFF00, 0x0, 0x0, 0xFFFFF000, 0x3, 0x0, 0xFFFF0000, 0x3F, 0x0,
+  0xFFF00000, 0x3FF, 0x0, 0xFF000000, 0x3FFF, 0x14444400, 0xF0000000, 0x3FFFF, 0xFFFFF000, 0x3, 0x3FFFFF, 0xFFFF0000,
+  0x3F, 0x3FFFFF0, 0xFFF00000, 0x3FF, 0x2FFFFF00, 0xFE000000, 0x4FFF, 0xFFFFF200, 0xC0000001, 0x8FFFF, 0xFFFF5000, 0xE,
+  0x2EFFFF8, 0xFFFD0000, 0xBF, 0xEFFFFF30, 0xFFFC5236, 0x6FF, 0xFFFFB000, 0xFFFFFFFF, 0x1EFF, 0xFFD10000, 0xFFFFFFFF, 0x4FFF,
+  0xC2000000, 0xFFFFFFFF, 0x5FFF, 0x0, 0xFFFFFD70, 0x2AFF, 0x0, 0x77520000, 0x146, 0x0, 0x0, 0x35777520,
+  0x0, 0x0, 0xFFFFFFD6, 0x18DF, 0x30000000, 0xFFFFFFFD, 0x5EFFFF, 0x50000000, 0xFFFFFFFF, 0x7FFFFFFF, 0x30000000, 0xFFFFFFFF,
+  0xFFFFFFFF, 0x4F, 0x7EFFFFFC, 0xFFFD6323, 0x1EFF, 0x1CFFFFF4, 0xFA000000, 0x6FFFF, 0x1EFFFF90, 0x0, 0xBFFFFC, 0x8FFFFC00,
+  0x0, 0xEFFFF50, 0xFFFFE000, 0x4, 0xFFFFF200, 0xFFFF0001, 0x3F, 0xFFFF0000, 0xFFF0002F, 0x3FF, 0xFFF00000, 0xFE0002FF,
+  0x4FFF, 0xFF200000, 0xC0001FFF, 0x8FFFF, 0xF6000000, 0xEFFF, 0x1EFFFF9, 0xC0000000, 0xBFFFF, 0xCFFFFF40, 0xA0000001, 0x6FFFFF,
+  0xFFFFC000, 0xD63237EF, 0x1EFFFFF, 0xFFF30000, 0xFFFFFFFF, 0x4FFFFFF, 0xF5000000, 0xFFFFFFFF, 0x7FFFFFF, 0x0, 0xFFFFFFD3, 0x5EFFFFF,
+  0x0, 0xFFFD7000, 0x18DFFFF, 0x0, 0x52000000, 0x35777, 0x0, 0xFFFFF000, 0x3, 0xFFFFF30, 0xFFFF0000, 0x3F,
+  0xFFFFF300, 0xFFF00000, 0x3FF, 0xFFFF3000, 0xFF00000F, 0x3FFF, 0xFFF30000, 0xF00000FF, 0x3FFFF, 0xFF300000, 0xFFF, 0x3FFFFF,
+  0xF3000000, 0xFFFF, 0x3FFFFF0, 0x30000000, 0xFFFFF, 0x3FFFFF00, 0x0, 0xFFFFF3, 0xFFFFF000, 0x3, 0xFFFFF30, 0xFFFF0000,
+  0x3F, 0xFFFFF300, 0xFFF00000, 0x3FF, 0xFFFF3000, 0xFF00000F, 0x3FFF, 0xFFF40000, 0xE00000FF, 0x4FFFF, 0xFF800000, 0xFFF,
+  0x8FFFFD, 0xFE100000, 0xFFFF, 0x3EFFFFA0, 0xFA000000, 0xFFFFF, 0xFFFFF500, 0xFD63238E, 0xFFFFFF, 0xFFFD1000, 0xFFFFFFFF, 0xFFFFFFF,
+  0xFF400000, 0xFFFFFFFF, 0xFFFFF7EF, 0x60000000, 0xFFFFFFFF, 0xFFFF34FF, 0xF, 0xFFFFFB30, 0xFFF304DF, 0xFF, 0x77520000, 0xFF300036,
+  0xFFF, 0x0, 0xF3000000, 0xFFFF, 0x0, 0x30000000, 0xFFFFF, 0x99960000, 0x99999999, 0xFFFFFD, 0xFF900000, 0xFFFFFFFF,
+  0xDFFFFFF, 0xF9000000, 0xFFFFFFFF, 0x9FFFFFFF, 0x90000000, 0xFFFFFFFF, 0xDFFFFFFF, 0x1, 0xFFFFFFF9, 0x9DFFFFFF, 0x1, 0x0,
+  0x14677630, 0x0, 0x81000000, 0xEFFFFFFE, 0x2A, 0xFE500000, 0xFFFFFFFF, 0x5EF, 0xFFF60000, 0xFFFFFFFF, 0x7FFF, 0xFFFF3000,
+  0xFFFFFFFF, 0x4FFFF, 0xFFFFC000, 0xE942349E, 0xDFFFF, 0xEFFFF400, 0x20000002, 0x5FFFFD, 0x6FFFF900, 0x0, 0xAFFFF6, 0xFFFFFC00,
+  0xFFFFFFFF, 0xDFFFFF, 0xFFFFFE00, 0xFFFFFFFF, 0xEFFFFF, 0xFFFFFF00, 0xFFFFFFFF, 0xFFFFFF, 0xFFFFFF00, 0xFFFFFFFF, 0xFFFFFF, 0x3FFFFE00,
+  0x0, 0x0, 0x6FFFFC00, 0x0, 0x10, 0xCFFFF900, 0x0, 0x17E5, 0xFFFFF400, 0x3000000A, 0x6EFFE, 0xFFFFC000,
+  0xE73236DF, 0x2EFFFF, 0xFFFF3000, 0xFFFFFFFF, 0x6FFFF, 0xFFF50000, 0xFFFFFFFF, 0x8FFF, 0xFE400000, 0xFFFFFFFF, 0x8FF, 0x81000000,
+  0xFFFFFFFE, 0x3B, 0x0, 0x14677630, 0x0, 0xFFFFF000, 0x3, 0xFFFFF30, 0xFFFF0000, 0x3F, 0xFFFFF300, 0xFFF00000,
+  0x3FF, 0xFFFF3000, 0xFF00000F, 0x3FFF, 0xFFF30000, 0xF00000FF, 0x3FFFF, 0xFF300000, 0xFFF, 0x3FFFFF, 0xF3000000, 0xFFFF,
+  0x3FFFFF0, 0x30000000, 0xFFFFF, 0x3FFFFF00, 0x0, 0xFFFFF3, 0xFFFFF000, 0x3, 0xFFFFF30, 0xFFFF0000, 0x3F, 0xFFFFF300,
+  0xFFF00000, 0x3FF, 0xFFFF3000, 0xFF00000F, 0x3FFF, 0xFFF40000, 0xE00000FF, 0x4FFFF, 0xFF800000, 0xFFF, 0x8FFFFD, 0xFE100000,
+  0xFFFF, 0x3EFFFFA0, 0xFA000000, 0xFFFFF, 0xFFFFF500, 0xFD63238E, 0xFFFFFF, 0xFFFD1000, 0xFFFFFFFF, 0xFFFFFFF, 0xFF400000, 0xFFFFFFFF,
+  0xFFFFF6EF, 0x50000000, 0xFFFFFFFF, 0xFFFF34FF, 0xF, 0xFFFFFB30, 0xFFF304DF, 0xFF, 0x77520000, 0x36, 0x0, 0x41000000,
+  0x36776, 0x0, 0xFFFFFA20, 0x7DFF, 0xFF500000, 0xFFFFFFFF, 0x2CF, 0xFFFFFF30, 0xDFFFFFFF, 0xFA000001, 0xFFFFFFFF, 0x9FFFFF,
+  0xFFFFE000, 0xFFD6325D, 0x2FFF, 0x4FFFFF, 0x9DFFE100, 0xFFD00002, 0x5FF, 0x266, 0xEFFFF900, 0x27, 0x10000000, 0xEFFFFFFD,
+  0x158C, 0xFB100000, 0xFFFFFFFF, 0x3AF, 0xFE940000, 0xFFFFFFFF, 0x7, 0xD9630000, 0x7FFFFFF, 0x15100000, 0xFB200000, 0x5000EFFF,
+  0x7FFDA, 0xFFFF1000, 0xFFF8002F, 0x2EF, 0x2FFFFF3, 0xEFFFFF30, 0xFFD63237, 0xB0001FFF, 0xFFFFFFFF, 0xBFFFFFFF, 0xFFD10000, 0xFFFFFFFF,
+  0x3FFFF, 0xFFFFC200, 0xEFFFFFFF, 0x5, 0xFFFFFC60, 0x29EFF, 0x0, 0x3677652, 0x0, 0x0, 0x2577651, 0x0,
+  0xB3000000, 0xDFFFFFFF, 0x7, 0xFF800000, 0xFFFFFFFF, 0x1CF, 0xFFF80000, 0xFFFFFFFF, 0xCFF, 0xFFFF4000, 0xFFFFFFFF, 0x7FFF,
+  0xFFFFC000, 0xFF83237E, 0xCFFF, 0xFFFEA100, 0xF7000004, 0x1FFFF, 0x99400000, 0xF1000000, 0x2FFFF, 0x0, 0xF0000000, 0x3FFFF,
+  0xC8300000, 0xFFFFFFFE, 0x3FFFF, 0xFFFA1000, 0xFFFFFFFF, 0x3FFFF, 0xFFFFB000, 0xFFFFFFFF, 0x3FFFF, 0xFFFFF600, 0xFFFFFFFF, 0x3FFFF,
+  0xDFFFFC00, 0xF0000014, 0x3FFFF, 0x4FFFFE00, 0xF3000000, 0x3FFFF, 0x5FFFFE00, 0xFC100000, 0x3FFFF, 0xEFFFFC00, 0xFFE74237, 0x99DFFFF,
+  0xFFFFF800, 0xEFFFFFFF, 0xFFFFFFF, 0xFFFFE200, 0xCFFFFFF, 0xFFFFFFD, 0xFFFE4000, 0x3FFFFFF, 0xFFFFFF8, 0xFFA20000, 0x4DFFFF, 0xFFFFD70,
+  0x51000000, 0x3676, 0x0, 0x0, 0x77630000, 0x25, 0xFFFF0000, 0xFFFD303F, 0x3BFFF, 0xFFF00000, 0xFFFE43FF, 0x6FFFFFF,
+  0xFF000000, 0xFFFD6FFF, 0xFFFFFFFF, 0xF0000004, 0xFFFFFFFF, 0xFFFFFFFF, 0x1DF, 0xDFFFFFFF, 0xFFE83236, 0x5FFF, 0xAFFFFFF0, 0xE3000000,
+  0xAFFFF, 0xEFFFFF00, 0x1, 0xDFFFF8, 0xFFFFF000, 0x8, 0xEFFFF40, 0xFFFF0000, 0x4F, 0xFFFFF300, 0xFFF00000, 0x3FF,
+  0xFFFF3000, 0xFF00000F, 0x3FFF, 0xFFF30000, 0xF00000FF, 0x3FFFF, 0xFF300000, 0xFFF, 0x3FFFFF, 0xF3000000, 0xFFFF, 0x3FFFFF0,
+  0x30000000, 0xFFFFF, 0x3FFFFF00, 0x0, 0xFFFFF3, 0xFFFFF000, 0x3, 0xFFFFF30, 0xFFFF0000, 0x3F, 0xFFFFF300, 0xFFF00000,
+  0x3FF, 0xFFFF3000, 0xFF00000F, 0x3FFF, 0xFFF30000, 0xF00000FF, 0x3FFFF, 0xFF300000, 0xFFF, 0x0, 0xFFFF4000, 0x7F,
+  0x0, 0xFFFFC000, 0xB, 0x0, 0xEFFFF400, 0x2, 0x0, 0x4FFFFC00, 0x0, 0x0, 0x8FFFF50, 0x0,
+  0x0, 0xCFFFC0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x14677630, 0x0,
+  0x81000000, 0xEFFFFFFE, 0x2A, 0xFE500000, 0xFFFFFFFF, 0x5EF, 0xFFF60000, 0xFFFFFFFF, 0x7FFF, 0xFFFF3000, 0xFFFFFFFF, 0x4FFFF,
+  0xFFFFC000, 0xE942349E, 0xDFFFF, 0xEFFFF400, 0x20000002, 0x5FFFFD, 0x6FFFF900, 0x0, 0xAFFFF6, 0xFFFFFC00, 0xFFFFFFFF, 0xDFFFFF,
+  0xFFFFFE00, 0xFFFFFFFF, 0xEFFFFF, 0xFFFFFF00, 0xFFFFFFFF, 0xFFFFFF, 0xFFFFFF00, 0xFFFFFFFF, 0xFFFFFF, 0x3FFFFE00, 0x0, 0x0,
+  0x6FFFFC00, 0x0, 0x10, 0xCFFFF900, 0x0, 0x17E5, 0xFFFFF400, 0x3000000A, 0x6EFFE, 0xFFFFC000, 0xE73236DF, 0x2EFFFF,
+  0xFFFF3000, 0xFFFFFFFF, 0x6FFFF, 0xFFF50000, 0xFFFFFFFF, 0x8FFF, 0xFE400000, 0xFFFFFFFF, 0x8FF, 0x81000000, 0xFFFFFFFE, 0x3B,
+  0x0, 0x14677630, 0x0, 0x0, 0x46776410, 0x1, 0x0, 0xFFFFB400, 0x5CFFFF, 0x0, 0xFFFB1000, 0xFFFFFFFF,
+  0x2CF, 0xFD200000, 0xFFFFFFFF, 0x4EFFFFF, 0x10000000, 0xFFFFFFFC, 0xFFFFFFFF, 0x2EF, 0xFFFFF800, 0xE842249F, 0xBFFFFF, 0xFFE10000,
+  0x3EFF, 0xFFFFC200, 0x6000003F, 0x4FFFFF, 0xE2000000, 0x8FFFF, 0xBFFFF900, 0x0, 0xCFFFF800, 0xFFC00000, 0x6FF, 0xFF400000,
+  0xFFF, 0x4FFFFE, 0x0, 0x1FFFFF1, 0xFFFFF000, 0x3, 0xFFFF0000, 0xFF00002F, 0x3FFF, 0xF0000000, 0x3FFFF, 0x3FFFFF0,
+  0x0, 0x3FFFFF00, 0xFFFF0000, 0x3F, 0xFFF00000, 0xF00003FF, 0x3FFFF, 0x0, 0x3FFFFF, 0x3FFFFF00, 0x0, 0xFFFFF000,
+  0xFFF00003, 0x3FF, 0xFF000000, 0x3FFF, 0x3FFFFF, 0x0, 0x3FFFFF0, 0xFFFFF000, 0x3, 0xFFFF0000, 0xFE00002F, 0x4FFF,
+  0xF1000000, 0x1FFFF, 0x6FFFFD0, 0x0, 0xFFFFF30, 0xFFFA0000, 0xAF, 0xFFF80000, 0x600000CF, 0x2FFFFF, 0xE1000000, 0x9FFFF,
+  0xFFFFF100, 0x2D, 0x4FFFFFB1, 0xF9000000, 0x248EFFFF, 0xFFFFE742, 0xBF, 0xFFFFFD10, 0xFFFFFFFF, 0x3EFFF, 0xFE300000, 0xFFFFFFFF,
+  0x5FFFFFF, 0x0, 0xFFFFFC20, 0xDFFFFFFF, 0x3, 0xB5000000, 0xFFFFFFFF, 0x6C, 0x0, 0x77641000, 0x156, 0x0,
+  0xF7000000, 0xFFFFFFFF, 0x3, 0xFFFFFFD0, 0x3FFF, 0xFFFF5000, 0x3FFFFFF, 0xFC000000, 0xFFFFFFFF, 0x3F, 0xF1FFFFF3, 0x3FFFF,
+  0xFFFFA000, 0x3FFFFF0A, 0xFF200000, 0xFFF03FFF, 0x3FF, 0xCFFFF9, 0x3FFFFF, 0xFFFFE100, 0xFFFFF006, 0xFF700003, 0xFF000EFF, 0x3FFF,
+  0x8FFFFD, 0x3FFFFF0, 0xFFFFF500, 0xFFFF0002, 0xFFC0003F, 0xF0000AFF, 0x3FFFF, 0x122222, 0x3FFFFF00, 0x0, 0xFFF00000, 0x3FF,
+  0x0, 0x3FFFFF, 0x0, 0xFFFFF000, 0x3, 0xFF000000, 0x3FFF, 0x0, 0x3FFFFF0, 0x0, 0xFFFF0000, 0x3F,
+  0xF0000000, 0x3FFFF, 0x0, 0x3FFFFF00, 0x0, 0xFFF00000, 0x3FF, 0x0, 0x3FFFFF, 0x0, 0xFFFFF000, 0x3,
+  0xFF000000, 0x3FFF, 0x0, 0x3FFFFF0, 0x0, 0xFFFF0000, 0x3F, 0xF0000000, 0x3FFFF, 0x0, 0x25777520, 0x0,
+  0x71000000, 0xFFFFFFFD, 0x17D, 0xFE400000, 0xFFFFFFFF, 0x4DFF, 0xFFF60000, 0xFFFFFFFF, 0x6FFFF, 0xFFFF4000, 0xFFFFFFFF, 0x5FFFFF,
+  0xFFFFD000, 0xB63236DF, 0x1EFFFFF, 0xFFFFF500, 0x9, 0x6FFFFF7, 0xCFFFFA00, 0x0, 0xBFFFFA0, 0x6FFFFD00, 0x0, 0xEFFFF50,
+  0x3FFFFE00, 0x0, 0xFFFFF30, 0x3FFFFF00, 0x0, 0xFFFFF40, 0x0, 0x0, 0xEFFFF70, 0x0, 0x0, 0xBFFFFD1,
+  0x0, 0x10000000, 0x7FFFFFB, 0x0, 0xE6100000, 0x1EFFFFF, 0x0, 0xFFEA5100, 0x6FFFFF, 0x0, 0xFFFFFEA4, 0x9FFFF,
+  0xC3000000, 0xFFFFFFFF, 0x7FFF, 0xFF800000, 0xFFFFFFFF, 0x3BF, 0xFFF90000, 0xAFFFFFFF, 0x4, 0xFFFF6000, 0x15AEFFF, 0x0,
+  0xFFFFE100, 0x15CF, 0x0, 0xFFFFF600, 0x7, 0x0, 0x9FFFFA00, 0x0, 0x0, 0x4FFFFD00, 0x0, 0x0,
+  0xAFFFFE00, 0x99999999, 0x7999999, 0xFFFFFF00, 0xFFFFFFFF, 0xBFFFFFF, 0xFFFFFF00, 0xFFFFFFFF, 0xBFFFFFF, 0xFFFFFF00, 0xFFFFFFFF, 0xBFFFFFF,
+  0xFFFFFF00, 0xFFFFFFFF, 0xBFFFFFF, 0xFFFFFF40, 0xFFFFFFFF, 0xFFFFFF, 0xFFFFF400, 0xFFFFFFFF, 0xFFFFFFF, 0xFFFF4000, 0xFFFFFFFF, 0xFFFFFFFF,
+  0xFFF40000, 0xFFFFFFFF, 0xFFFFFFFF, 0x9930000F, 0x99999999, 0xFFFF9999, 0xFF, 0x0, 0xFFF71000, 0xFFF, 0x0, 0xFFFE6000,
+  0xFFFF, 0x0, 0xFFFFD500, 0x29FFF, 0x0, 0xFFFFFC40, 0x29FF, 0x0, 0xFFFFFFB3, 0x29F, 0x0, 0xFFFFFFF0,
+  0x29, 0x0, 0xFFFFFF00, 0x2, 0x0, 0xFFFFF000, 0x38CEFFF, 0x0, 0xFFFF0000, 0xFFFFFFFF, 0x1A, 0xFFF00000,
+  0xFFFFFFFF, 0x2DFF, 0xFF000000, 0xFFFFFFFF, 0xDFFFF, 0x0, 0x73100000, 0x6FFFFFE, 0x0, 0x0, 0xBFFFFE20, 0x0,
+  0x0, 0xFFFF6000, 0xEEEE000E, 0x2E, 0xFFF30000, 0xFFE000FF, 0x4FF, 0xFF300000, 0xFD000FFF, 0x7FFF, 0xF5000000, 0xA000DFFF,
+  0x1EFFFF, 0xC0000000, 0xBFFFF, 0x1CFFFFF5, 0x90000000, 0x6FFFFF, 0xFFFFFD00, 0xD732248E, 0x1EFFFFF, 0xFFFF3000, 0xFFFFFFFF, 0x5FFFFFF,
+  0xFF500000, 0xFFFFFFFF, 0x7FFFFFF, 0x30000000, 0xFFFFFFFD, 0x5EFFFFF, 0x0, 0xFFFFC600, 0x17DFFFF, 0x0, 0x64100000, 0x25777,
+  0x0, 0x0, 0xFFFFF500, 0x3FFFF, 0x0, 0xFFFD1000, 0x3FFFFFF, 0x0, 0xFF800000, 0xFFFFFFFF, 0x3, 0xF2000000,
+  0xFFF1EFFF, 0x3FF, 0x0, 0xF07FFFFB, 0x3FFFF, 0x0, 0xDFFFF40, 0x3FFFFF0, 0x0, 0xFFFFD000, 0xFFFFF005, 0x3,
+  0xFFF70000, 0xFFF000CF, 0x3FF, 0xFE100000, 0xF0004FFF, 0x3FFFF, 0xA0000000, 0xAFFFF, 0x3FFFFF0, 0x0, 0x2FFFFF3, 0xFFFFF000,
+  0x3, 0x9FFFFC00, 0xFFF00000, 0x3FF, 0xFFFF6000, 0xF000001E, 0x3FFFF, 0xFFE10000, 0x7FF, 0x3FFFFF0, 0xF9000000, 0x1DFFF,
+  0xFFFFF000, 0x30000003, 0x6FFFFF, 0xFFF00000, 0x3FF, 0xCFFFFB0, 0xF0000000, 0x3FFFF, 0xFFFFF000, 0x5, 0x3FFFFF0, 0xFFF00000,
+  0x99999AFF, 0xFFFFF999, 0xF009999A, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFF, 0xFFFFFFF0, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFF00F, 0xFFFFFFFF, 0xFFFFFFFF,
+  0xFFF00FFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFF, 0x0, 0xFFF00000, 0x3FF, 0x0, 0xF0000000, 0x3FFFF, 0x0, 0x0,
+  0x3FFFFF0, 0x0, 0x0, 0xFFFFF000, 0x3, 0x0, 0xFFF00000, 0x3FF, 0x0, 0xF0000000, 0x3FFFF, 0x0,
+  0xFFFFF000, 0xFFFFFFFF, 0xDFFFFFF, 0xFFFF0000, 0xFFFFFFFF, 0xDFFFFFFF, 0xFFF00000, 0xFFFFFFFF, 0xFFFFFFFF, 0xFF00000D, 0xFFFFFFFF, 0xFFFFFFFF,
+  0xF00000DF, 0x999AFFFF, 0x99999999, 0x899, 0x3FFFFF, 0x0, 0x0, 0x3FFFFF0, 0x0, 0x0, 0x3FFFFF00, 0x0,
+  0x0, 0xFFFFF000, 0x3, 0x0, 0xFFFF0000, 0x9851003F, 0x368, 0xFFF00000, 0xFFF803FF, 0x6DFFFF, 0xFF000000, 0xFFFA3FFF,
+  0xBFFFFFFF, 0xF0000001, 0xFFFFFFFF, 0xFFFFFFFF, 0x1CF, 0xFFFFFFFF, 0xFFFFFFFF, 0x9FFF, 0xFFFFFFF0, 0xFC51027E, 0x2FFFFF, 0xFFFFFF00,
+  0x3E, 0x8FFFFF9, 0x99999000, 0x59, 0xBFFFFC00, 0x0, 0x0, 0xFFFF6000, 0xE, 0x0, 0xFFF30000, 0x444000FF,
+  0x144, 0xFF300000, 0xFF000FFF, 0x3FFF, 0xF4000000, 0xE000EFFF, 0x6FFFF, 0x80000000, 0xCFFFF, 0xDFFFFB, 0x10000000, 0x9FFFFE,
+  0xAFFFFF60, 0x10000000, 0x4FFFFFC, 0xFFFFE100, 0x842237DF, 0xCFFFFFE, 0xFFF50000, 0xFFFFFFFF, 0x3FFFFFFF, 0xF7000000, 0xFFFFFFFF, 0x5FFFFFFF,
+  0x0, 0xFFFFFFE5, 0x4DFFFFFF, 0x0, 0xFFFD7100, 0x17CFFFFF, 0x0, 0x52000000, 0x256776, 0x0, 0x0, 0x46776520,
+  0x1, 0x10000000, 0xFFFFFFC7, 0x5BFF, 0x40000000, 0xFFFFFFFD, 0x2CFFFFF, 0x50000000, 0xFFFFFFFF, 0xEFFFFFFF, 0x30000002, 0xFFFFFFFF,
+  0xFFFFFFFF, 0xCF, 0x7DFFFFFC, 0xFFE84224, 0x6FFF, 0x1BFFFFF4, 0xE2000000, 0xCFFFF, 0x1DFFFF90, 0x0, 0xFFFFF6, 0x7FFFFC00,
+  0x0, 0x2FFFFF10, 0xFFFFE000, 0x4, 0x44444000, 0xFFFF0001, 0x3F, 0x0, 0xFFF00000, 0xEB6003FF, 0x5ADFF, 0xFF000000,
+  0xFFC23FFF, 0x4DFFFFFF, 0xF0000000, 0xFFE8FFFF, 0xFFFFFFFF, 0x7F, 0xFFFFFFFF, 0xFFFFFFFF, 0x4FFF, 0xFFFFFFF0, 0xFFDBABEF, 0x1EFFFF,
+  0xFFFFFF00, 0x4000006E, 0x7FFFFFD, 0xFFFFF000, 0x3F, 0xCFFFFE20, 0xFFFF0000, 0x9F, 0xFFFF7000, 0xFFF0001F, 0x5FF, 0xFFF20000,
+  0xFF0002FF, 0x3FFF, 0xFF000000, 0xE0003FFF, 0x3FFFF, 0xF1000000, 0x2FFFF, 0x6FFFFD, 0x40000000, 0xFFFFF, 0xCFFFFA0, 0x0,
+  0xCFFFFA, 0xFFFFF500, 0x9, 0x7FFFFF7, 0xFFFD0000, 0x63236DFF, 0x1EFFFFFB, 0xFF400000, 0xFFFFFFFF, 0x5FFFFFFF, 0x70000000, 0xFFFFFFFF,
+  0x8FFFFFFF, 0x0, 0xFFFFFE50, 0x6EFFFFFF, 0x0, 0xFFE81000, 0x18EFFFFF, 0x0, 0x30000000, 0x357775, 0x0, 0xFFFFFF80,
+  0xFFFFFFFF, 0x3FFFFFF, 0xFFFFFFF8, 0xFFFFFFFF, 0x803FFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xF803FFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0x99503FFF, 0x99999999,
+  0xFFF99999, 0x3FF, 0x0, 0xFFFF2000, 0x3F, 0x0, 0xEFFFFA00, 0x1, 0x0, 0x7FFFFF4, 0x0, 0xC0000000,
+  0xDFFFF, 0x0, 0xFF600000, 0x5FFF, 0x0, 0xFFFD1000, 0xCF, 0x0, 0xFFFFF700, 0x4, 0x0, 0xBFFFFE1,
+  0x0, 0x90000000, 0x3FFFFF, 0x0, 0xFF300000, 0x9FFF, 0x0, 0xFFFB0000, 0x2FF, 0x0, 0xFFFFF400, 0x8,
+  0x0, 0x1EFFFFD0, 0x0, 0x60000000, 0x7FFFFF, 0x0, 0xFE100000, 0xDFFF, 0x0, 0xFFF80000, 0x5FF, 0x0,
+  0xFFFFF200, 0xC, 0x0, 0x4FFFFFA0, 0x0, 0x20000000, 0xBFFFFF, 0x0, 0xF8000000, 0x3FFFF, 0x0, 0xFFC00000,
+  0xAFF, 0x0, 0xFFFE0000, 0x5F, 0x0, 0xFFFFF000, 0x3, 0x0, 0x3FFFFF00, 0x0, 0x0, 0x0,
+  0x35676540, 0x0, 0x50000000, 0xFFFFFFEB, 0x4AEF, 0xC3000000, 0xFFFFFFFF, 0x2BFFFFF, 0xE4000000, 0xFFFFFFFF, 0xDFFFFFFF, 0xE2000002,
+  0xFFFFFFFF, 0xFFFFFFFF, 0x900000CF, 0x49EFFFFF, 0xFFFA5322, 0x6FFF, 0x2DFFFFE, 0xE4000000, 0xCFFFF, 0x4FFFFF2, 0x0, 0xEFFFF7,
+  0x1FFFFF20, 0x0, 0xFFFFF30, 0xFFFFF200, 0x0, 0xEFFFF300, 0xFFFE0000, 0x4F, 0xFFFF6000, 0xFF90000C, 0x1CFF, 0xFFFE2000,
+  0xE200007F, 0x137DFFFF, 0xFFFE8310, 0x1DF, 0xFFFFFFE4, 0xFFFFFFFF, 0x3EF, 0xFFFF9100, 0xFFFFFFFF, 0x19F, 0xFFF40000, 0xFFFFFFFF,
+  0x4FF, 0xFFFC4000, 0xFFFFFFFF, 0x1AFFFF, 0xFFFF5000, 0xDB9ABEFF, 0xCFFFFFF, 0xFFFF2000, 0x4CF, 0xFFFFFB30, 0xFFF90007, 0x1DF,
+  0xFFFB0000, 0xFFD000CF, 0x5FF, 0xFF300000, 0xFF001FFF, 0x3FFF, 0xF0000000, 0xF002FFFF, 0x4FFFF, 0x10000000, 0x2FFFFF, 0x9FFFFE,
+  0x0, 0x1FFFFF6, 0x6FFFFFA0, 0x0, 0xDFFFFE4, 0xFFFFF400, 0x632236CF, 0x7FFFFFFA, 0xFFFB0000, 0xFFFFFFFF, 0xDFFFFFFF, 0xFC100000,
+  0xFFFFFFFF, 0xDFFFFFFF, 0x2, 0xFFFFFFF9, 0xAFFFFFFF, 0x1, 0xFFFD8200, 0x39DFFFFF, 0x0, 0x42000000, 0x256776, 0x0,
+  0x0, 0x36777520, 0x0, 0x10000000, 0xFFFFFFD7, 0x29EF, 0x40000000, 0xFFFFFFFD, 0x7FFFFF, 0x50000000, 0xFFFFFFFF, 0x9FFFFFFF,
+  0x30000000, 0xFFFFFFFF, 0xFFFFFFFF, 0x7F, 0x6CFFFFFD, 0xFFFB6323, 0x1EFF, 0x9FFFFF5, 0xF7000000, 0x8FFFF, 0xCFFFFA0, 0x0,
+  0xCFFFFA, 0x6FFFFD00, 0x0, 0x1FFFFF30, 0xFFFFE000, 0x3, 0xFFFFF100, 0xFFFF0002, 0x3F, 0xFFFF0000, 0xFFE0003F, 0x4FF,
+  0xFFF20000, 0xFD0003FF, 0x9FFF, 0xFF700000, 0xA0003FFF, 0x3FFFFF, 0xFE200000, 0x3FFFF, 0x6EFFFFF5, 0xFD400000, 0x3FFFFF, 0xFFFFFD00,
+  0xFFDAABEF, 0x3FFFFFF, 0xFFFE3000, 0xFFFFFFFF, 0x3FFFFFFF, 0xFE400000, 0xFFFFFFFF, 0xFFFFF8FF, 0x20000003, 0xFFFFFFFC, 0xFFFF04EF, 0x3F,
+  0xEFFDA400, 0xFFF0017C, 0x3FF, 0x0, 0xFF000000, 0x40002FFF, 0x14444, 0xF1000000, 0x1FFFF, 0x4FFFFE, 0x50000000, 0xEFFFF,
+  0x9FFFFD0, 0x0, 0xBFFFFC, 0xFFFFF900, 0x4, 0x6FFFFF9, 0xFFFF3000, 0x632249FF, 0x1EFFFFFC, 0xFFA00000, 0xFFFFFFFF, 0x5FFFFFFF,
+  0xC1000000, 0xFFFFFFFF, 0x7FFFFFFF, 0x0, 0xFFFFFFA1, 0x6EFFFFFF, 0x0, 0xFFFB4000, 0x18DFFFFF, 0x0, 0x41000000, 0x257776,
+  0x0,
+};
+
+float largeurTexte(const char *t) {
+  float w = 0;
+  for (; *t; t++) for (const Lettre &l : LETTRES) if (l.code == (uint8_t)*t) w += l.avance;
+  return w;
+}
+
+// Texte centre, dont le haut est a la ligne y. Accents en code Latin-1 (\xE9 = e aigu)
+void ecritCentre(const char *t, int y, uint16_t c) {
+  float x = 120 - largeurTexte(t) / 2;
+  for (; *t; t++)
+    for (const Lettre &l : LETTRES) {
+      if (l.code != (uint8_t)*t) continue;
+      for (int i = 0; i < l.l * l.h; i++)
+        tampon[i] = melange(NOIR, c, (PIXELS_LETTRES[l.debut + i / 8] >> (4 * (i % 8)) & 15) / 15.0f);
+      envoieZone((int)x + l.x, y + l.y, l.l, l.h);
+      x += l.avance;
+    }
+}
+
+void afficheDecompte(int n) {
+  if (n != nombreAffiche) {
+    const float larg = 50, haut = 52, ep = 11;
+    const int marge = 12, y = 68;
+    uint16_t c = n > 10 ? CLAIR : CORAIL;
+    int recul = n == 1 || n / 10 == 1 ? (int)larg / 2 : 0;   // le chiffre 1 est cale a droite : on recentre
+    if (nombreAffiche == 20 || nombreAffiche == 10 || nombreAffiche == 2)
+      tft.fillRect(43, y - marge, 154, 2 * (int)haut + 2 * marge, NOIR);
+    if (n >= 10) {
+      dessineSegments(n / 10, 120 - 15 - (int)larg - recul, y, larg, haut, ep, marge, c);
+      dessineSegments(n % 10, 120 + 15 - recul, y, larg, haut, ep, marge, c);
+    } else dessineSegments(n, 120 - (int)larg / 2 - recul, y, larg, haut, ep, marge, c);
+    // le tour se remplit : plein a minuit
+    int s = 60 - 2 * n;
+    for (int i = nombreAffiche < 0 ? 0 : 60 - 2 * nombreAffiche; i < 60; i++) pointSeconde(i, i <= s + 1 ? MENTHE : DISCRET);
+    nombreAffiche = n;
+  }
+  delay(5);
+}
+
+// Feux d'artifice : ecran en 256 couleurs, 3 bits de teinte et 5 bits d'eclat.
+// L'eclat baisse a chaque image, ce qui laisse des trainees.
+const int NB_ETINCELLES = 420, NB_FUSEES = 4;
+Etincelle etincelles[NB_ETINCELLES];
+Fusee     fusees[NB_FUSEES];
+uint16_t  palette[256];
+int       prochaineEtincelle = 0;
+uint32_t  prochaineFusee = 0, imageFeux = 0;
+
+float hasard(float a, float b) { return a + (b - a) * random(10000) / 10000.0f; }
+
+void ouvreFeux(uint32_t t) {
+  static const uint16_t TEINTES[8] = { 0xFECA, 0x3FB8, 0x3E5F, 0xFB8C, 0xA59F, 0xFFFF, 0xF9B4, 0x9FE6 };
+  for (int i = 0; i < 256; i++) {
+    float e = (i & 31) / 31.0f;
+    // tres vif : presque blanc ; ensuite la teinte s'eteint
+    palette[i] = e > 0.85f ? melange(TEINTES[i >> 5], BLANC, (e - 0.85f) * 5) : melange(NOIR, TEINTES[i >> 5], e / 0.85f);
+  }
+  memset(tampon, 0, sizeof(tampon));
+  for (Etincelle &e : etincelles) e.vie = 0;
+  for (Fusee &f : fusees) f.active = false;
+  prochaineFusee = t;
+  imageFeux = t;
+}
+
+void allume(float fx, float fy, uint8_t teinte, int eclat) {
+  uint8_t *ecran = (uint8_t *)tampon;
+  int x = (int)fx, y = (int)fy;
+  for (int j = 0; j < 2; j++)
+    for (int i = 0; i < 2; i++) {
+      if (x + i < 0 || x + i > 239 || y + j < 0 || y + j > 239) continue;
+      uint8_t &p = ecran[(y + j) * 240 + x + i];
+      if ((p & 31) <= eclat) p = teinte << 5 | eclat;
+    }
+}
+
+void explose(const Fusee &f) {
+  int nombre = random(60, 100);
+  float force = hasard(55, 95);
+  bool anneau = random(3) == 0, bicolore = random(2);
+  uint8_t teinte2 = random(8);
+  for (int i = 0; i < nombre; i++) {
+    float a = i * 2 * (float)M_PI / nombre, v = force * (anneau ? hasard(0.93f, 1) : sqrtf(hasard(0.02f, 1)));
+    Etincelle &e = etincelles[prochaineEtincelle];
+    prochaineEtincelle = (prochaineEtincelle + 1) % NB_ETINCELLES;
+    e = { f.x, f.y, v * cosf(a), v * sinf(a), hasard(0.9f, 1.7f), bicolore && i % 2 ? teinte2 : f.teinte };
+  }
+}
+
+void afficheFeux(uint32_t t, bool lance) {
+  if (t - imageFeux < 25) { delay(1); return; }
+  float dt = fminf((t - imageFeux) / 1000.0f, 0.1f);
+  imageFeux = t;
+
+  uint8_t *ecran = (uint8_t *)tampon;
+  for (int i = 0; i < 240 * 240; i++) {              // les trainees palissent
+    int e = ecran[i] & 31;
+    if (e) ecran[i] -= e > 2 ? 2 : e;
+  }
+  if (lance && (int32_t)(t - prochaineFusee) >= 0) {
+    prochaineFusee = t + random(250, 750);
+    for (Fusee &f : fusees)
+      if (!f.active) {
+        f = { hasard(55, 185), 236, -hasard(150, 200), hasard(45, 120), (uint8_t)random(8), true };
+        break;
+      }
+  }
+  for (Fusee &f : fusees) {
+    if (!f.active) continue;
+    f.y += f.vy * dt;
+    allume(f.x, f.y, f.teinte, 26);
+    if (f.y <= f.but) { f.active = false; explose(f); }
+  }
+  for (Etincelle &e : etincelles) {
+    if (e.vie <= 0) continue;
+    e.vie -= dt;
+    e.vx *= 1 - 1.1f * dt;
+    e.vy = e.vy * (1 - 1.1f * dt) + 38 * dt;         // frottement de l'air, puis chute
+    e.x += e.vx * dt;
+    e.y += e.vy * dt;
+    int eclat = e.vie > 0.6f ? 31 : (int)(31 * e.vie / 0.6f);
+    if (eclat > 3 && (e.vie > 0.5f || random(3))) allume(e.x, e.y, e.teinte, eclat);   // scintille en fin de vie
+  }
+
+  static uint16_t bande[240 * 8];
+  tft.startWrite();
+  tft.setAddrWindow(0, 0, 240, 240);
+  for (int y = 0; y < 240; y += 8) {
+    for (int i = 0; i < 240 * 8; i++) bande[i] = palette[ecran[y * 240 + i]];
+    tft.writePixels(bande, 240 * 8);
+  }
+  tft.endWrite();
+}
+
+void ouvreMessage() {
+  char a[8];
+  snprintf(a, sizeof(a), "%d", annee);
+  tft.fillScreen(NOIR);
+  ecritCentre("Joyeuse", 50, CLAIR);
+  ecritCentre("ann\xE9" "e", 92, CLAIR);
+  ecritCentre(a, 136, MENTHE);
+}
+
+void animeMessage(uint32_t t) {                      // guirlande tout autour
+  static const uint16_t G[5] = { MENTHE, 0xFECA, CORAIL, 0x3E5F, DISCRET };
+  static uint32_t prochaine = 0;
+  if ((int32_t)(t - prochaine) < 0) { delay(5); return; }
+  prochaine = t + 60;
+  pointSeconde(random(60), G[random(5)]);
+}
+
+// Microsecondes avant minuit ; negatif apres.
+int64_t avantMinuit() {
+  if (essai) return 10000000LL - (esp_timer_get_time() - essaiDebut);
+  return minuitRecu - (esp_timer_get_time() - compteurRecu);
+}
+
+void afficheNouvelAn(uint32_t t) {
+  int64_t reste = avantMinuit();
+  if (essai && reste < -(FEUX + 10) * 1000000LL) {   // fin de l'apercu
+    essai = false;
+    modeAffiche = -1;
+    return;
+  }
+  int p = reste > DECOMPTE * 1000000LL ? P_HEURE
+        : reste > 0 ? P_DECOMPTE
+        : reste > -FEUX * 1000000LL ? P_FEUX
+        : reste > -86400 * 1000000LL ? P_MESSAGE : P_HEURE;
+  if (p != phase) {
+    phase = p;
+    if (p == P_HEURE) ouvreHeure();
+    if (p == P_DECOMPTE) { tft.fillScreen(NOIR); nombreAffiche = -1; }
+    if (p == P_FEUX) ouvreFeux(t);
+    if (p == P_MESSAGE) ouvreMessage();
+  }
+  if (p == P_HEURE) afficheHeure();
+  if (p == P_DECOMPTE) afficheDecompte((int)((reste + 999999) / 1000000));
+  if (p == P_FEUX) afficheFeux(t, reste > -(FEUX - 2) * 1000000LL);
+  if (p == P_MESSAGE) animeMessage(t);
+}
+
 // -------------------------------------------------------------- Bluetooth
 // Un ordre = 1 octet de code, puis ses valeurs. Voir docs/PROTOCOLE.md
 #define UUID_SERVICE "7a1c0001-5b0e-4c1d-9d53-1f6e75a2c001"
@@ -506,7 +865,7 @@ void afficheHeure() {
 #define UUID_REPONSE "7a1c0004-5b0e-4c1d-9d53-1f6e75a2c001"
 #define UUID_ETAT    "7a1c0005-5b0e-4c1d-9d53-1f6e75a2c001"
 
-enum { O_HASARD = 0x01, O_YEUX = 0x02, O_HEURE = 0x03, O_REGLE_HEURE = 0x04,
+enum { O_HASARD = 0x01, O_YEUX = 0x02, O_HEURE = 0x03, O_REGLE_HEURE = 0x04, O_NOUVEL_AN = 0x05, O_ESSAI = 0x06,
        O_ALBUM = 0x10, O_PHOTO = 0x11, O_PHOTO_FIN = 0x12, O_ALBUM_FIN = 0x13 };
 enum { REP_OK = 0, REP_REFUS = 1, REP_ABIMEE = 2, REP_MEMOIRE = 3 };
 
@@ -546,7 +905,7 @@ class RecoitOrdre : public BLECharacteristicCallbacks {
 class RecoitDonnees : public BLECharacteristicCallbacks {
   void onWrite(BLECharacteristic *c) override {
     size_t n = c->getLength();
-    if (recueOccupee || n > recueTaille - recuePos) return;
+    if (n == 0 || recueOccupee || n > recueTaille - recuePos) return;
     memcpy(recue + recuePos, c->getData(), n);
     recuePos = recuePos + n;
   }
@@ -588,7 +947,7 @@ int enregistrePhoto(int numero) {
 }
 
 void publieEtat() {
-  uint8_t e[7 + NB_EXPRESSIONS] = { 1, choix.mode, choix.nbPhotos, MAX_PHOTOS,
+  uint8_t e[7 + NB_EXPRESSIONS] = { 2, choix.mode, choix.nbPhotos, MAX_PHOTOS,
                                     (uint8_t)(MAX_OCTETS & 255), (uint8_t)(MAX_OCTETS >> 8), choix.nbYeux };
   memcpy(e + 7, choix.yeux, choix.nbYeux);
   carEtat->setValue(e, 7 + choix.nbYeux);
@@ -597,6 +956,7 @@ void publieEtat() {
 void retient() {                           // a relire au prochain demarrage
   memoire.putBytes("choix", &choix, sizeof(choix));
   publieEtat();
+  essai = false;
   modeAffiche = -1;
 }
 
@@ -621,12 +981,30 @@ int execute(const Ordre &x) {
       choix.mode = M_HEURE;
       retient();
       return REP_OK;
-    case O_REGLE_HEURE:                    // secondes depuis minuit
+    case O_REGLE_HEURE: {
+      // secondes depuis minuit (4), secondes avant le Nouvel An (4, signe), annee (2), millisecondes (2)
       if (x.taille < 5 || lit32(x.o + 1) >= 86400) return REP_REFUS;
-      heureRecue = lit32(x.o + 1);
+      int ms = x.taille >= 13 ? x.o[11] | x.o[12] << 8 : 0;
+      if (ms > 999) return REP_REFUS;
+      heureRecue = lit32(x.o + 1) * 1000000LL + ms * 1000;
+      if (x.taille >= 13) {
+        minuitRecu = (int32_t)lit32(x.o + 5) * 1000000LL - ms * 1000;
+        annee = x.o[9] | x.o[10] << 8;
+      }
       compteurRecu = esp_timer_get_time();
-      if (!heureConnue && choix.mode == M_HEURE) modeAffiche = -1;
       heureConnue = true;
+      return REP_OK;
+    }
+    case O_NOUVEL_AN:
+      if (!heureConnue || annee == 0) return REP_REFUS;
+      choix.mode = M_NOUVEL_AN;
+      retient();
+      return REP_OK;
+    case O_ESSAI:                          // 10 s de decompte, les feux, 10 s de message
+      if (annee == 0) return REP_REFUS;
+      essai = true;
+      essaiDebut = esp_timer_get_time();
+      modeAffiche = -1;
       return REP_OK;
     case O_ALBUM:                          // l'album affiche reste intact jusqu'a la fin
       if (x.taille < 2 || x.o[1] < 1 || x.o[1] > MAX_PHOTOS) return REP_REFUS;
@@ -698,7 +1076,7 @@ void setup() {
   if (!LittleFS.begin(true)) Serial.println("Memoire des photos indisponible");
   memoire.begin("lutin", false);
   Choix lu;
-  if (memoire.getBytes("choix", &lu, sizeof(lu)) == sizeof(lu) && lu.mode <= M_HEURE &&
+  if (memoire.getBytes("choix", &lu, sizeof(lu)) == sizeof(lu) && lu.mode <= M_NOUVEL_AN &&
       lu.nbYeux <= NB_EXPRESSIONS && lu.nbPhotos <= MAX_PHOTOS && lu.dossier <= 1) {
     choix = lu;
     for (uint8_t &y : choix.yeux) if (y >= NB_EXPRESSIONS) y = NEUTRE;
@@ -716,16 +1094,20 @@ void loop() {
 
   // demande impossible pour l'instant (heure inconnue, album vide) : yeux au hasard
   int voulu = choix.mode;
-  if ((voulu == M_HEURE && !heureConnue) || (voulu == M_PHOTOS && choix.nbPhotos == 0) ||
+  if ((voulu == M_HEURE && !heureConnue) || (voulu == M_NOUVEL_AN && annee == 0) || (voulu == M_PHOTOS && choix.nbPhotos == 0) ||
       (voulu == M_YEUX && choix.nbYeux == 0)) voulu = M_HASARD;
+
+  if (essai) voulu = M_NOUVEL_AN;
 
   if (voulu != modeAffiche) {
     modeAffiche = voulu;
     if (voulu == M_PHOTOS) { tft.fillScreen(NOIR); photoAffichee = -1; }
     else if (voulu == M_HEURE) ouvreHeure();
+    else if (voulu == M_NOUVEL_AN) phase = P_RIEN;
     else ouvreYeux(t);
   }
   if (voulu == M_PHOTOS) affichePhotos(t);
   else if (voulu == M_HEURE) afficheHeure();
+  else if (voulu == M_NOUVEL_AN) afficheNouvelAn(t);
   else afficheYeux(t);
 }

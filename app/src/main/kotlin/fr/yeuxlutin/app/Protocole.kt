@@ -1,5 +1,6 @@
 package fr.yeuxlutin.app
 
+import java.time.LocalDateTime
 import java.util.UUID
 import java.util.zip.CRC32
 
@@ -24,7 +25,17 @@ object Protocole {
     }
 
     fun heure() = byteArrayOf(0x03)
-    fun regleHeure(secondesDuJour: Int) = byteArrayOf(0x04) + entier(secondesDuJour.toLong())
+
+    /** Heure du téléphone, et attente avant le Nouvel An. */
+    fun regleHeure(maintenant: LocalDateTime): ByteArray {
+        val fete = NouvelAn(maintenant)
+        val ms = maintenant.nano / 1_000_000
+        return byteArrayOf(0x04) + entier(maintenant.toLocalTime().toSecondOfDay().toLong()) + entier(fete.secondes.toLong()) +
+            byteArrayOf(fete.annee.toByte(), (fete.annee shr 8).toByte(), ms.toByte(), (ms shr 8).toByte())
+    }
+
+    fun nouvelAn() = byteArrayOf(0x05)
+    fun essaiNouvelAn() = byteArrayOf(0x06)
     fun album(nombre: Int) = byteArrayOf(0x10, nombre.toByte())
     fun photo(jpeg: ByteArray) = byteArrayOf(0x11) + entier(jpeg.size.toLong()) + entier(CRC32().apply { update(jpeg) }.value)
     fun photoFin(numero: Int) = byteArrayOf(0x12, numero.toByte())
@@ -33,12 +44,12 @@ object Protocole {
     /** Quatre octets, le plus faible d'abord. */
     private fun entier(v: Long) = ByteArray(4) { (v shr (8 * it)).toByte() }
 
-    enum class Mode { HASARD, YEUX, PHOTOS, HEURE }
+    enum class Mode { HASARD, YEUX, PHOTOS, HEURE, NOUVEL_AN }
 
     data class Etat(val mode: Mode, val photos: Int, val yeux: List<Int>)
 
     fun litEtat(o: ByteArray): Etat? {
-        if (o.size < 7 || o[0].toInt() != 1) return null
+        if (o.size < 7 || o[0].toInt() !in 1..2) return null
         val mode = Mode.entries.getOrNull(o[1].toInt()) ?: return null
         val nombre = o[6].toInt()
         if (nombre < 0 || o.size < 7 + nombre) return null
