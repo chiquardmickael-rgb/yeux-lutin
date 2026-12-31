@@ -37,7 +37,9 @@ Il faut Android 13 ou plus. Pour une mise à jour, installe la nouvelle version 
 
 - **Yeux** : une paire reste affichée. Plusieurs paires défilent en boucle, 10 secondes chacune.
 - **Images** : une image reste affichée. Jusqu'à 20 images défilent, 4 secondes chacune.
+- **Cadrage** : touche une image pour la déplacer et zoomer, ou choisis « Voir en entier ».
 - **Heure** : l'heure du téléphone.
+- **Nouvel An** : l'heure, le décompte des 30 dernières secondes, les feux d'artifice, puis « Joyeuse année ».
 
 La figurine garde ses images et son dernier affichage après une coupure. Elle oublie seulement l'heure : ouvre l'application pour la lui redonner.
 
