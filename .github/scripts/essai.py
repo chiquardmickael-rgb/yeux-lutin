@@ -58,6 +58,19 @@ def touche(n):
     time.sleep(1.2)
 
 
+def defile(texte, sens=1):
+    """Fait défiler la page jusqu'à ce que le texte soit visible."""
+    for _ in range(12):
+        n = next((n for n in noeuds() if any(texte in t for t in textes(n))), None)
+        if n is not None and "][" in n.get("bounds"):
+            y1, y2 = [int(v) for v in re.findall(r"-?\d+", n.get("bounds"))][1::2]
+            if y2 - y1 > 60:
+                return n
+        adb("shell", "input swipe 1060 1400 1060 900 400" if sens > 0 else "input swipe 1060 900 1060 1400 400")
+        time.sleep(0.6)
+    return cherche(texte, 1)
+
+
 def capture(nom):
     time.sleep(1)
     with open(f"captures/{nom}.png", "wb") as f:
@@ -85,31 +98,22 @@ touche(cherche("Joie"))
 cherche("Afficher les 2 paires en boucle")
 capture("2_yeux_choisis")
 
-adb("shell", "input swipe 540 1500 540 300 300")
-adb("shell", "input swipe 540 1500 540 300 300")
-touche(cherche("L’heure régulièrement"))
-adb("shell", "input swipe 540 1500 540 300 300")
+touche(defile("L’heure régulièrement"))
+defile("Le réglage part")
 cherche("Pendant 10 s")
 capture("2b_heure_entre_les_yeux")
-adb("shell", "input swipe 540 500 540 2000 200")
-adb("shell", "input swipe 540 500 540 2000 200")
-
-touche(cherche("Texte"))
+touche(defile("Texte", -1))
 cherche("Aperçu de l’écran rond")
-touche(cherche("Gâteau d’anniversaire"))
-capture("2c_texte")
-adb("shell", "input swipe 540 1500 540 700 400")
-touche(cherche("Sapins"))
-adb("shell", "input swipe 540 700 540 2000 200")
-adb("shell", "input swipe 540 700 540 2000 200")
-capture("2d_texte_decor")
-
-touche(cherche("Réglages de connexion"))
+touche(defile("Gâteau d’anniversaire"))
+touche(defile("Sapins"))
+capture("2c_dessins")
+defile("Aperçu de l’écran rond", -1)
+capture("2d_texte")
+touche(defile("Réglages de connexion", -1))
 cherche("Wi-Fi de la figurine")
 capture("2e_connexion")
-adb("shell", "input swipe 540 1500 540 500 300")
-adb("shell", "input swipe 540 1500 540 500 300")
-capture("2f_connexion_bas")
+defile("Protéger ta maison")
+capture("2f_protection")
 touche(cherche("Retour"))
 
 touche(cherche("Images"))

@@ -281,7 +281,7 @@ private fun HeureEntreLesYeux(modele: Modele) {
 @Composable
 private fun Duree(titre: String, secondes: Int, choix: List<Int>, change: (Int) -> Unit) {
     val valeur = when {
-        secondes < 60 -> "$secondes s"
+        secondes < 120 -> "$secondes s"
         secondes < 3600 -> "${secondes / 60} min"
         else -> "${secondes / 3600} h"
     }
