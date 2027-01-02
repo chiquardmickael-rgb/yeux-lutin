@@ -8,6 +8,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
@@ -46,7 +47,7 @@ class Modele(application: Application) : AndroidViewModel(application) {
     var pause by mutableStateOf(Protocole.Pause())
 
     // Texte
-    var texte by mutableStateOf(TextFieldValue("Bonjour ❤️"))
+    var texte by mutableStateOf(TextFieldValue("Bonjour ❤️", TextRange("Bonjour ❤️".length)))
     var encre by mutableStateOf(0xFFFFFFFF)
     var fond by mutableStateOf(0xFF000000)
     var decor by mutableStateOf("")

@@ -1,7 +1,9 @@
 # Versions
 
-## 1.2.0 (02/01/2027)
+## 1.2.1 (02/01/2027)
 
+- Les dessins s'ajoutent à la fin du texte, plus au début.
+- Tout ce qui suit, arrivé avec la 1.2.0 :
 - L'heure entre les yeux : jamais, à chaque changement d'humeur, ou toutes les X secondes pendant Y secondes.
 - Onglet Texte : ton message mis en forme dans le rond, avec emoticônes, dessins, décor et couleurs.
 - Page Connexion : Wi-Fi de la figurine, et commande à distance par Internet.

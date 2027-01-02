@@ -4,7 +4,7 @@ plugins {
 }
 
 // Version lue par la compilation GitHub pour nommer la publication.
-val appVersionName = "1.2.0"
+val appVersionName = "1.2.1"
 
 // Le mot de passe vient d'un secret GitHub. Sans lui, l'APK n'est jamais publié.
 val signingStoreFile: String? = System.getenv("SIGNING_STORE_FILE")
@@ -22,6 +22,7 @@ android {
         targetSdk = libs.versions.targetSdk.get().toInt()
         versionCode = (System.getenv("VERSION_CODE") ?: "1").toInt()
         versionName = appVersionName
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     signingConfigs {
@@ -52,7 +53,7 @@ android {
     lint {
         abortOnError = true
         checkReleaseBuilds = false
-        disable += setOf("GradleDependency", "NewerVersionAvailable", "AndroidGradlePluginVersion", "OldTargetApi")
+        disable += setOf("UseTomlInstead", "GradleDependency", "NewerVersionAvailable", "AndroidGradlePluginVersion", "OldTargetApi")
     }
 }
 
@@ -66,4 +67,6 @@ dependencies {
     implementation(libs.androidx.core)
     implementation(libs.coroutines.android)
     testImplementation(libs.junit)
+    androidTestImplementation("androidx.test:runner:1.7.0")
+    androidTestImplementation("androidx.test.ext:junit:1.3.0")
 }

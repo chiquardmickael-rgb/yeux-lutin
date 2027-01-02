@@ -125,7 +125,7 @@ fun PageConnexion(modele: Modele, avecBluetooth: (() -> Unit) -> Unit, ferme: ()
 
             Carte {
                 Titre("Protéger ta maison")
-                Texte("Si ta box le permet, donne à la figurine le Wi-Fi « invité ». Même volée ou piratée, elle ne verrait alors aucun de tes appareils.", c.text)
+                Texte("Si ta box le permet, donne à la figurine le Wi-Fi « invité » : il la sépare de tes autres appareils.", c.text)
                 Texte("La figurine n’ouvre aucune porte sur ta box et n’obéit qu’à ce téléphone. Aucun ordre venu d’Internet ne peut lire ou changer son Wi-Fi.")
             }
 
