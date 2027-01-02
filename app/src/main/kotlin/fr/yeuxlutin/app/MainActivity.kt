@@ -47,7 +47,7 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
-        if (savedInstanceState == null && autorise() && modele.lutin.bluetoothActif) modele.connecte()
+        if (savedInstanceState == null && !modele.parInternet && autorise() && modele.lutin.bluetoothActif) modele.connecte()
     }
 
     private fun autorise() = listOf(BLUETOOTH_SCAN, BLUETOOTH_CONNECT).all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }

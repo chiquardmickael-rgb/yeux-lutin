@@ -38,10 +38,14 @@ import androidx.compose.material.icons.rounded.BluetoothConnected
 import androidx.compose.material.icons.rounded.Celebration
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -83,6 +87,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import fr.yeuxlutin.app.Protocole.Pause
 import java.time.LocalDateTime
 import java.time.LocalTime
 import kotlin.math.ln
@@ -108,6 +113,12 @@ fun Ecran(modele: Modele, avecBluetooth: (() -> Unit) -> Unit, ouvreGalerie: () 
             .windowInsetsPadding(WindowInsets.safeDrawing),
         contentAlignment = Alignment.TopCenter
     ) {
+        // Par Internet, le Bluetooth du téléphone peut rester éteint.
+        val lance: (() -> Unit) -> Unit = { if (modele.parInternet) it() else avecBluetooth(it) }
+        if (modele.pageConnexion) {
+            PageConnexion(modele, avecBluetooth) { modele.pageConnexion = false }
+            return@Box
+        }
         val rang = modele.aCadrer
         if (rang != null && rang in modele.photos.indices) {
             PageCadrage(modele.photos[rang], rang, modele.photos.size, valide = { modele.cadre(rang, it); modele.aCadrer = null }) { modele.aCadrer = null }
@@ -124,23 +135,24 @@ fun Ecran(modele: Modele, avecBluetooth: (() -> Unit) -> Unit, ouvreGalerie: () 
                     color = c.text,
                     modifier = Modifier.padding(top = 20.dp).semantics { heading() }
                 )
-                Liaison(modele) { avecBluetooth(modele::connecte) }
+                Liaison(modele) { lance(modele::connecte) }
                 Onglets(modele.onglet) { modele.onglet = it }
                 when (modele.onglet) {
                     Onglet.YEUX -> PageYeux(modele)
+                    Onglet.TEXTE -> PageTexte(modele)
                     Onglet.IMAGES -> PageImages(modele, ouvreGalerie)
                     Onglet.HEURE -> PageHeure()
                     Onglet.NOUVEL_AN -> PageNouvelAn()
                 }
                 Spacer(Modifier.height(4.dp))
             }
-            Actions(modele, avecBluetooth, ouvreGalerie)
+            Actions(modele, lance, ouvreGalerie)
         }
     }
 }
 
 @Composable
-private fun Carte(contenu: @Composable ColumnScope.() -> Unit) {
+internal fun Carte(contenu: @Composable ColumnScope.() -> Unit) {
     val c = LocalCouleurs.current
     val forme = RoundedCornerShape(24.dp)
     Column(
@@ -156,33 +168,35 @@ private fun Carte(contenu: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
-private fun Texte(texte: String, couleur: Color = LocalCouleurs.current.muted) =
+internal fun Texte(texte: String, couleur: Color = LocalCouleurs.current.muted) =
     Text(texte, style = MaterialTheme.typography.bodyMedium, color = couleur)
 
 @Composable
 private fun Liaison(modele: Modele, connecte: () -> Unit) {
     val c = LocalCouleurs.current
-    val relie by modele.lutin.relie.collectAsState()
+    val enBluetooth by modele.lutin.relie.collectAsState()
+    val relie = if (modele.parInternet) modele.jointe else enBluetooth
     val travail = modele.travail
     Carte {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(
-                if (relie) Icons.Rounded.BluetoothConnected else Icons.Rounded.Bluetooth,
+                if (modele.parInternet) Icons.Rounded.Public else if (relie) Icons.Rounded.BluetoothConnected else Icons.Rounded.Bluetooth,
                 contentDescription = null,
                 tint = if (relie) c.mint else c.muted,
                 modifier = Modifier.size(28.dp)
             )
             Column(Modifier.weight(1f).padding(horizontal = 14.dp).semantics { liveRegion = LiveRegionMode.Polite }) {
-                Text(if (relie) "Figurine connectée" else "Figurine non connectée", style = MaterialTheme.typography.titleMedium, color = c.text)
+                Text(if (!relie) "Figurine non connectée" else if (modele.parInternet) "Figurine jointe par Internet" else "Figurine connectée", style = MaterialTheme.typography.titleMedium, color = c.text)
                 val detail = travail ?: modele.message
                 if (detail != null) Texte(detail, if (travail == null && modele.enPanne) c.coral else c.muted)
             }
+            IconButton(onClick = { modele.pageConnexion = true }) { Icon(Icons.Rounded.Settings, contentDescription = "Réglages de connexion", tint = c.text) }
         }
         val avance = modele.avance
         if (avance != null) LinearProgressIndicator(progress = { avance }, modifier = Modifier.fillMaxWidth())
         else if (travail != null) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (!relie && travail == null) {
-            OutlinedButton(onClick = connecte, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Connecter la figurine") }
+            OutlinedButton(onClick = connecte, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(if (modele.parInternet) "Joindre la figurine" else "Connecter la figurine") }
         }
     }
 }
@@ -205,7 +219,7 @@ private fun Onglets(choisi: Onglet, choisit: (Onglet) -> Unit) {
                     .clip(forme)
                     .background(if (actif) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
                     .selectable(selected = actif, role = Role.Tab) { choisit(o) }
-                    .padding(horizontal = 4.dp, vertical = 8.dp),
+                    .padding(horizontal = 2.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
@@ -219,6 +233,7 @@ private fun Onglets(choisi: Onglet, choisit: (Onglet) -> Unit) {
 
 private fun icone(o: Onglet): ImageVector = when (o) {
     Onglet.YEUX -> Icons.Rounded.Visibility
+    Onglet.TEXTE -> Icons.Rounded.TextFields
     Onglet.IMAGES -> Icons.Rounded.Image
     Onglet.HEURE -> Icons.Rounded.Schedule
     Onglet.NOUVEL_AN -> Icons.Rounded.Celebration
@@ -237,6 +252,48 @@ private fun PageYeux(modele: Modele) {
             for (numero in rangee) Paire(numero, apercus?.get(numero), modele.choisis.indexOf(numero) + 1, Modifier.weight(1f)) { modele.bascule(numero) }
             repeat(3 - rangee.size) { Spacer(Modifier.weight(1f)) }
         }
+    }
+    HeureEntreLesYeux(modele)
+}
+
+private val DUREES = listOf(2, 3, 5, 8, 10, 15, 20, 30, 45, 60, 120, 300, 600, 1800, 3600)
+
+@Composable
+private fun HeureEntreLesYeux(modele: Modele) {
+    val c = LocalCouleurs.current
+    val p = modele.pause
+    Carte {
+        Text("L’heure entre les yeux", style = MaterialTheme.typography.titleMedium, color = c.text, modifier = Modifier.semantics { heading() })
+        Column(Modifier.selectableGroup()) {
+            Choix("Que les yeux", null, p.genre == Pause.Genre.JAMAIS) { modele.pause = p.copy(genre = Pause.Genre.JAMAIS) }
+            Choix("L’heure à chaque changement d’humeur", null, p.genre == Pause.Genre.CHANGEMENT) { modele.pause = p.copy(genre = Pause.Genre.CHANGEMENT) }
+            Choix("L’heure régulièrement", null, p.genre == Pause.Genre.REGULIER) { modele.pause = p.copy(genre = Pause.Genre.REGULIER) }
+        }
+        if (p.genre == Pause.Genre.REGULIER) Duree("Toutes les", p.tous, DUREES.filter { it >= 5 }) { modele.pause = p.copy(tous = it) }
+        if (p.genre != Pause.Genre.JAMAIS) {
+            Duree("Pendant", p.duree, DUREES.filter { it <= 60 }) { modele.pause = p.copy(duree = it) }
+            if (p.genre == Pause.Genre.CHANGEMENT && modele.choisis.size == 1) Texte("Avec une seule paire d’yeux, l’humeur ne change jamais : choisis plutôt « régulièrement ».")
+        }
+        Texte("Le réglage part avec les boutons du bas.")
+    }
+}
+
+@Composable
+private fun Duree(titre: String, secondes: Int, choix: List<Int>, change: (Int) -> Unit) {
+    val valeur = when {
+        secondes < 60 -> "$secondes s"
+        secondes < 3600 -> "${secondes / 60} min"
+        else -> "${secondes / 3600} h"
+    }
+    Column {
+        Texte("$titre $valeur", LocalCouleurs.current.text)
+        Slider(
+            value = choix.indexOfLast { it <= secondes }.coerceAtLeast(0).toFloat(),
+            onValueChange = { change(choix[it.roundToInt()]) },
+            valueRange = 0f..(choix.size - 1).toFloat(),
+            steps = choix.size - 2,
+            modifier = Modifier.semantics { contentDescription = titre; stateDescription = valeur }
+        )
     }
 }
 
@@ -410,7 +467,7 @@ private fun PageNouvelAn() {
         Etape("Minuit", "Feux d’artifice pendant 30 s.")
         Etape("Ensuite", "« Joyeuse année ${fete.annee} » reste affiché.")
     }
-    Texte("Une fois le mode activé, le téléphone n’est plus utile. Laisse la figurine branchée : si le courant est coupé, rouvre l’application pour lui redonner l’heure.")
+    Texte("Une fois le mode activé, le téléphone n’est plus utile. Laisse la figurine branchée : sans Wi-Fi, une coupure de courant lui fait oublier l’heure.")
 }
 
 @Composable
@@ -453,7 +510,7 @@ private fun PageHeure() {
             Text(texte, style = MaterialTheme.typography.headlineLarge.copy(fontSize = 52.sp, lineHeight = 60.sp), color = Color(0xFFEAF4FB), maxLines = 1)
         }
     }
-    Texte("Si la figurine est débranchée, elle oublie l’heure : ouvre l’application pour la remettre à l’heure.")
+    Texte("Si la figurine est débranchée, elle retrouve l’heure par son Wi-Fi. Sans Wi-Fi, ouvre l’application à côté d’elle.")
 }
 
 @Composable
@@ -471,6 +528,7 @@ private fun Actions(modele: Modele, avecBluetooth: (() -> Unit) -> Unit, ouvreGa
                 Principal(titre, libre && n > 0) { avecBluetooth(modele::afficheYeux) }
                 Second("Expressions au hasard", libre) { avecBluetooth(modele::afficheHasard) }
             }
+            Onglet.TEXTE -> Principal("Afficher le texte", libre && modele.texte.text.isNotBlank()) { avecBluetooth(modele::afficheTexte) }
             Onglet.IMAGES -> {
                 val n = modele.photos.size
                 val titre = when (n) {
@@ -491,9 +549,9 @@ private fun Actions(modele: Modele, avecBluetooth: (() -> Unit) -> Unit, ouvreGa
 }
 
 @Composable
-private fun Principal(titre: String, actif: Boolean, action: () -> Unit) =
+internal fun Principal(titre: String, actif: Boolean, action: () -> Unit) =
     Button(onClick = action, enabled = actif, modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp)) { Text(titre) }
 
 @Composable
-private fun Second(titre: String, actif: Boolean, action: () -> Unit) =
+internal fun Second(titre: String, actif: Boolean, action: () -> Unit) =
     OutlinedButton(onClick = action, enabled = actif, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(titre) }

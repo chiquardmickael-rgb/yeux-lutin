@@ -59,7 +59,7 @@ object Photos {
         return b
     }
 
-    private fun compresse(image: Bitmap): ByteArray {
+    fun compresse(image: Bitmap): ByteArray {
         for (qualite in 92 downTo 20 step 8) {
             val sortie = ByteArrayOutputStream()
             image.compress(Bitmap.CompressFormat.JPEG, qualite, sortie)

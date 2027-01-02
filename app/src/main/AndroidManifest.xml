@@ -6,7 +6,10 @@
         android:name="android.hardware.bluetooth_le"
         android:required="true" />
 
-    <!-- « Appareils à proximité ». Aucune permission de position, d'Internet ou de galerie. -->
+    <!-- Commande à distance : messages chiffrés, en HTTPS seulement. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <!-- « Appareils à proximité ». Aucune permission de position ou de galerie. -->
     <uses-permission
         android:name="android.permission.BLUETOOTH_SCAN"
         android:usesPermissionFlags="neverForLocation" />

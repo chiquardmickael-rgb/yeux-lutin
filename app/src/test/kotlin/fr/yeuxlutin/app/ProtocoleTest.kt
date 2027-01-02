@@ -4,8 +4,14 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.time.Instant
 import java.time.LocalDateTime
+import java.time.ZoneId
+import javax.crypto.spec.SecretKeySpec
 import kotlin.math.hypot
 
 class ProtocoleTest {
@@ -32,10 +38,66 @@ class ProtocoleTest {
 
     @Test
     fun etat() {
-        assertEquals(Protocole.Etat(Protocole.Mode.YEUX, 3, listOf(4, 2)), Protocole.litEtat(byteArrayOf(1, 1, 3, 20, 0, 96, 2, 4, 2)))
-        assertNull(Protocole.litEtat(byteArrayOf(1, 1, 3, 20, 0, 96, 5, 4)))
-        assertNull(Protocole.litEtat(byteArrayOf(1, 9, 0, 0, 0, 0, 0)))
+        val p = Protocole.Pause(Protocole.Pause.Genre.REGULIER, 300, 10)
+        val o = byteArrayOf(3, 1, 3, 20, 0, 96, 2, 4, 2, 2, 0x2C, 1, 10, 0)
+        assertEquals(Protocole.Etat(Protocole.Mode.YEUX, 3, listOf(4, 2), p), Protocole.litEtat(o))
+        assertArrayEquals(byteArrayOf(8, 2, 0x2C, 1, 10, 0), Protocole.pause(p))
+        assertNull(Protocole.litEtat(o.copyOf(13)))
+        assertNull(Protocole.litEtat(byteArrayOf(2) + o.copyOfRange(1, o.size)))
         assertNull(Protocole.litEtat(ByteArray(0)))
+    }
+
+    @Test
+    fun reseau() {
+        assertArrayEquals(byteArrayOf(0x21, 2) + "ab".toByteArray() + 8 + "motdepas".toByteArray(), Protocole.wifi("ab", "motdepas"))
+        assertThrows(IllegalArgumentException::class.java) { Protocole.wifi("ab", "court") }
+        val r = Protocole.litReseau(byteArrayOf(1, 2, 3, 2) + "ab".toByteArray())!!
+        assertEquals(Protocole.Reseau(true, Protocole.Reseau.Lien.RELIE, Protocole.Reseau.Lien.ECHEC, "ab"), r)
+        assertNull(Protocole.litReseau(byteArrayOf(1, 2, 3, 9, 0)))
+        assertEquals(listOf("ab", "c"), Protocole.litListeWifi(byteArrayOf(2) + "ab".toByteArray() + 1 + "c".toByteArray() + 30))
+        // Paris, le 2 janvier 2027 : +1 h, puis +2 h le 28 mars à 1 h UTC .
+        val f = Protocole.fuseau(ZoneId.of("Europe/Paris"), Instant.parse("2027-01-02T00:00:00Z"))
+        val n = ByteBuffer.wrap(f, 1, 12).order(ByteOrder.LITTLE_ENDIAN)
+        assertEquals(listOf(3600, Instant.parse("2027-03-28T01:00:00Z").epochSecond.toInt(), 7200), List(3) { n.getInt() })
+        assertTrue(listOf("ntfy.sh", "ntfy.ma-maison.fr").all(Relais::serveurValide))
+        assertTrue(listOf("", "ntfy", "https://ntfy.sh", "a.b/c", "a.b:80", "a b.fr", "x.fr\r\nHost: y").none(Relais::serveurValide))
+    }
+
+    @Test
+    fun sceau() {
+        val cle = SecretKeySpec(ByteArray(32) { it.toByte() }, "AES")
+        val m = Sceau.ferme(cle, Sceau.ORDRE, 77, byteArrayOf(1, 2, 3))
+        assertArrayEquals(byteArrayOf(1, 2, 3), Sceau.ouvre(cle, Sceau.ORDRE, 77, m))
+        assertNull(Sceau.ouvre(cle, Sceau.REPONSE, 77, m))
+        assertNull(Sceau.ouvre(cle, Sceau.ORDRE, 78, m))
+        for (i in m.indices) assertNull(Sceau.ouvre(cle, Sceau.ORDRE, 77, m.clone().also { it[i] = (it[i] + 1).toByte() }))
+        assertNull(Sceau.ouvre(cle, Sceau.ORDRE, 77, ByteArray(5)))
+        assertArrayEquals(m, Sceau.deTexte(Sceau.enTexte(m)))
+        // Message fabriqué hors de l'application, aussi vérifié par le programme de la figurine.
+        assertArrayEquals(byteArrayOf(3), Sceau.ouvre(cle, Sceau.ORDRE, 1798848000000, Sceau.deTexte("AQAwstOiAQAAZGVmZ2hpamtsbW5vS1iGtpdd5B1C64tpRKBO99A")!!))
+    }
+
+    @Test
+    fun relais() {
+        val r = """{"id":"x","event":"message","attachment":{"name":"a.bin","url":"https://ntfy.sh/file/AbC123.bin"}}"""
+        assertEquals("/file/AbC123.bin", Relais.chemin(r, "ntfy.sh"))
+        assertNull(Relais.chemin(r, "autre.fr"))
+        assertNull(Relais.chemin("""{"url":"https://ntfy.sh/file/../secret"}""", "ntfy.sh"))
+        assertEquals("salut", Relais.champ("""{"event":"message","message":"salut"}""", "message"))
+    }
+
+    @Test
+    fun texteDansLeRond() {
+        // Largeur simplifiée : chaque lettre prend 0,6 fois la taille.
+        val largeur = { t: String, taille: Float -> Ecriteau.lettres(t).size * taille * 0.6f }
+        for (t in listOf("Oui", "Joyeux anniversaire Papi", "a\nb\n\nc", "anticonstitutionnellement", "Bonjour à tous, je vous souhaite une très bonne année 2027 et une excellente santé. Mickaël", "mot ".repeat(30), "x".repeat(120))) {
+            val m = Ecriteau.place(t, 112f, largeur)
+            assertTrue(t, m.taille >= 10f)
+            m.lignes.forEachIndexed { i, l -> assertTrue(l, largeur(l, m.taille) <= Ecriteau.libre(i, m.lignes.size, m.taille, 112f)) }
+            assertEquals(t.filterNot(Char::isWhitespace), m.lignes.joinToString("").filterNot(Char::isWhitespace))
+        }
+        assertTrue(Ecriteau.place("Oui", 112f, largeur).taille >= 80f)
+        assertEquals(listOf("Joyeux", "Noël"), Ecriteau.place("Joyeux Noël", 112f, largeur).lignes)
     }
 
     @Test

@@ -1,5 +1,14 @@
 # Versions
 
+## 1.2.0 (02/01/2027)
+
+- L'heure entre les yeux : jamais, à chaque changement d'humeur, ou toutes les X secondes pendant Y secondes.
+- Onglet Texte : ton message mis en forme dans le rond, avec emoticônes, dessins, décor et couleurs.
+- Page Connexion : Wi-Fi de la figurine, et commande à distance par Internet.
+- Sécurité : association Bluetooth par code, messages Internet chiffrés de bout en bout. Détails dans `docs/SECURITE.md`.
+- Avec le Wi-Fi, la figurine retrouve l'heure toute seule après une coupure.
+- **Le programme de la carte change**, et deux réglages de l'IDE Arduino aussi : PSRAM `QSPI PSRAM` et Partition Scheme `No OTA (2MB APP/2MB SPIFFS)`. Les images enregistrées sur la carte sont effacées une fois.
+
 ## 1.1.0 (31/12/2026)
 
 - Images : déplace et zoome chaque image dans le rond, ou affiche-la en entier.

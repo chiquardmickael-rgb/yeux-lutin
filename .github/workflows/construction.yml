@@ -27,7 +27,7 @@ jobs:
           arduino-cli core update-index --additional-urls "$URL"
           arduino-cli core install esp32:esp32@3.3.13 --additional-urls "$URL"
           arduino-cli lib install "Adafruit GC9A01A" "Adafruit GFX Library" "Adafruit BusIO" JPEGDEC
-          arduino-cli compile --fqbn esp32:esp32:esp32s3:CDCOnBoot=cdc,FlashSize=4M,PartitionScheme=default --warnings default --output-dir sortie firmware/YeuxLutin
+          arduino-cli compile --fqbn esp32:esp32:esp32s3:CDCOnBoot=cdc,FlashSize=4M,PartitionScheme=no_ota,PSRAM=enabled --warnings default --output-dir sortie firmware/YeuxLutin
           cp sortie/YeuxLutin.ino.merged.bin YeuxLutin-ESP32S3.bin
       - uses: actions/upload-artifact@v4
         with:
@@ -87,7 +87,7 @@ jobs:
           fi
           "$TOOLS/aapt2" dump badging YeuxLutin.apk > badging.txt
           grep -E "^package|dkVersion|uses-permission" badging.txt
-          if grep uses-permission badging.txt | grep -vE "BLUETOOTH_(SCAN|CONNECT)|DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"; then
+          if grep uses-permission badging.txt | grep -vE "BLUETOOTH_(SCAN|CONNECT)|permission.INTERNET|DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"; then
             echo "::error::Une permission Android inattendue est apparue."; exit 1
           fi
       - uses: actions/upload-artifact@v4

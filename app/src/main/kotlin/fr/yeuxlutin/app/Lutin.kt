@@ -25,16 +25,33 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
+import java.time.Instant
 import java.time.LocalDateTime
+import java.time.ZoneId
 import java.util.UUID
 import kotlin.coroutines.resume
 
 /** Panne à montrer telle quelle à l'utilisateur. */
 open class Panne(message: String) : Exception(message)
 
+/** Résultat annoncé par la figurine. */
+class PhotoAbimee : Panne("Les images ne sont pas bien arrivées. Réessaie.")
+class Refus : Panne("La figurine a refusé cette demande.")
+class Attente : Panne("La figurine n’a pas encore fini.")
+
+fun verifie(resultat: Int) {
+    when (resultat) {
+        0 -> Unit
+        2 -> throw PhotoAbimee()
+        3 -> throw Panne("La mémoire de la figurine est pleine ou abîmée.")
+        4 -> throw Attente()
+        else -> throw Refus()
+    }
+}
+
 /** Liaison Bluetooth avec la figurine. Les appels se suivent : un seul échange à la fois. */
 @SuppressLint("MissingPermission") // La permission est contrôlée par MainActivity avant tout appel.
-class Lutin(private val contexte: Context) {
+class Lutin(private val contexte: Context) : Voie {
     private val manager = contexte.getSystemService(BluetoothManager::class.java)
     private val verrou = Mutex()
     private val etatRelie = MutableStateFlow(false)
@@ -96,7 +113,24 @@ class Lutin(private val contexte: Context) {
         }
     }
 
-    suspend fun connecte() = verrou.withLock {
+    /** Première fois : Android demande le code à 6 chiffres affiché sur la figurine. */
+    private suspend fun associe(appareil: BluetoothDevice, demandeCode: () -> Unit) {
+        if (appareil.bondState == BluetoothDevice.BOND_BONDED) return
+        demandeCode()
+        if (!appareil.createBond()) throw Panne("Le téléphone n’a pas pu lancer l’association. Réessaie.")
+        var commence = false
+        repeat(300) {
+            delay(300)
+            when (appareil.bondState) {
+                BluetoothDevice.BOND_BONDED -> return
+                BluetoothDevice.BOND_BONDING -> commence = true
+                else -> if (commence || gatt == null) throw Panne("Association refusée. Débranche et rebranche la figurine, puis recopie le code qu’elle affiche.")
+            }
+        }
+        throw Panne("Association trop longue. Débranche et rebranche la figurine, puis réessaie.")
+    }
+
+    suspend fun connecte(demandeCode: () -> Unit) = verrou.withLock {
         if (etatRelie.value) return@withLock
         if (!bluetoothActif) throw Panne("Le Bluetooth du téléphone est éteint.")
         val appareil = cherche()
@@ -106,16 +140,25 @@ class Lutin(private val contexte: Context) {
                 gatt != null
             }
             val g = gatt ?: throw Panne("La liaison avec la figurine s’est coupée.")
+            associe(appareil, demandeCode)
             attends { g.requestMtu(517) }
             attends(10_000) { g.discoverServices() }
             g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)
+            // Lecture réservée au téléphone associé : elle prouve que la liaison est chiffrée.
+            val etat = try {
+                attends(20_000) { g.readCharacteristic(caracteristique(Protocole.ETAT)) }
+            } catch (_: Panne) {
+                throw Panne("La figurine ne reconnaît plus ce téléphone. Dans les réglages Bluetooth d’Android, oublie « Lutin », rebranche la figurine, puis réessaie.")
+            }
+            if (Protocole.litEtat(etat) == null) throw Panne("Téléverse d’abord le nouveau programme sur la carte de la figurine.")
             val reponse = caracteristique(Protocole.REPONSE)
             g.setCharacteristicNotification(reponse, true)
             val abonnement = reponse.getDescriptor(UUID.fromString("00002902-0000-1000-8000-00805f9b34fb"))
                 ?: throw Panne("Le programme de la figurine n’est pas à jour.")
             attends { g.writeDescriptor(abonnement, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) == BluetoothStatusCodes.SUCCESS }
             etatRelie.value = true
-            ordre(Protocole.regleHeure(LocalDateTime.now()))
+            demande(Protocole.regleHeure(LocalDateTime.now()))
+            demande(Protocole.fuseau(ZoneId.systemDefault(), Instant.now()))
         } catch (e: Exception) {
             ferme()
             throw e
@@ -171,7 +214,7 @@ class Lutin(private val contexte: Context) {
     }
 
     /** Envoie un ordre et attend l'accord de la figurine. */
-    private suspend fun ordre(o: ByteArray) {
+    private suspend fun demande(o: ByteArray): ByteArray {
         while (reponses.tryReceive().isSuccess) Unit
         ecris(Protocole.ORDRE, o, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)
         val r = try {
@@ -183,44 +226,22 @@ class Lutin(private val contexte: Context) {
         } catch (_: TimeoutCancellationException) {
             throw Panne("La figurine ne répond pas.")
         }
-        when (r[2].toInt()) {
-            0 -> Unit
-            2 -> throw PhotoAbimee()
-            3 -> throw Panne("La mémoire de la figurine est pleine ou abîmée.")
-            else -> throw Refus()
-        }
+        verifie(r[2].toInt())
+        return r.copyOfRange(3, r.size)
     }
-
-    private class PhotoAbimee : Exception()
-    private class Refus : Panne("La figurine a refusé cette demande.")
 
     suspend fun etat(): Protocole.Etat? = verrou.withLock {
         val c = caracteristique(Protocole.ETAT)
         Protocole.litEtat(attends { gatt?.readCharacteristic(c) == true })
     }
 
-    suspend fun hasard() = verrou.withLock { ordre(Protocole.hasard()) }
-    suspend fun yeux(numeros: List<Int>) = verrou.withLock { ordre(Protocole.yeux(numeros)) }
-
-    suspend fun heure() = verrou.withLock {
-        ordre(Protocole.regleHeure(LocalDateTime.now()))
-        ordre(Protocole.heure())
-    }
-
-    suspend fun nouvelAn(essai: Boolean) = verrou.withLock {
-        ordre(Protocole.regleHeure(LocalDateTime.now()))
-        try {
-            ordre(if (essai) Protocole.essaiNouvelAn() else Protocole.nouvelAn())
-        } catch (_: Refus) {
-            throw Panne("La figurine ne connaît pas encore ce mode : téléverse d’abord le nouveau programme sur la carte.")
-        }
-    }
+    override suspend fun ordre(o: ByteArray) = verrou.withLock { demande(o) }
 
     /** Envoie l'album. L'ancien reste affiché tant que le nouveau n'est pas complet. */
-    suspend fun photos(photos: List<ByteArray>, avance: (Float) -> Unit) = verrou.withLock {
+    override suspend fun photos(photos: List<ByteArray>, avance: (Float) -> Unit) = verrou.withLock {
         val total = photos.sumOf { it.size }.toFloat()
         var envoyes = 0
-        ordre(Protocole.album(photos.size))
+        demande(Protocole.album(photos.size))
         photos.forEachIndexed { numero, jpeg ->
             var essai = 1
             while (true) {
@@ -232,7 +253,7 @@ class Lutin(private val contexte: Context) {
                     avance((envoyes + fin) / total)
                 }
                 try {
-                    ordre(Protocole.photoFin(numero))
+                    demande(Protocole.photoFin(numero))
                     break
                 } catch (_: PhotoAbimee) {
                     // Un morceau s'est perdu : on renvoie cette photo.
@@ -241,7 +262,8 @@ class Lutin(private val contexte: Context) {
             }
             envoyes += jpeg.size
         }
-        ordre(Protocole.albumFin())
+        demande(Protocole.albumFin())
+        Unit
     }
 
     fun ferme() {

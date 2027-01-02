@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Essai sur émulateur : les trois onglets, une vraie photo de la galerie, l'absence de figurine. Captures à l'appui."""
+"""Essai sur émulateur : les onglets, la page Connexion, une vraie photo de la galerie, l'absence de figurine. Captures à l'appui."""
 import base64
 import os
 import re
@@ -84,6 +84,32 @@ cherche("Afficher : Colère")
 touche(cherche("Joie"))
 cherche("Afficher les 2 paires en boucle")
 capture("2_yeux_choisis")
+
+adb("shell", "input swipe 540 1700 540 300 300")
+touche(cherche("L’heure régulièrement"))
+adb("shell", "input swipe 540 1700 540 300 300")
+cherche("Pendant 10 s")
+capture("2b_heure_entre_les_yeux")
+adb("shell", "input swipe 540 500 540 2000 200")
+adb("shell", "input swipe 540 500 540 2000 200")
+
+touche(cherche("Texte"))
+cherche("Aperçu de l’écran rond")
+touche(cherche("Gâteau d’anniversaire"))
+capture("2c_texte")
+adb("shell", "input swipe 540 1700 540 700 400")
+touche(cherche("Sapins"))
+adb("shell", "input swipe 540 700 540 2000 200")
+adb("shell", "input swipe 540 700 540 2000 200")
+capture("2d_texte_decor")
+
+touche(cherche("Réglages de connexion"))
+cherche("Wi-Fi de la figurine")
+capture("2e_connexion")
+adb("shell", "input swipe 540 1700 540 500 300")
+adb("shell", "input swipe 540 1700 540 500 300")
+capture("2f_connexion_bas")
+touche(cherche("Retour"))
 
 touche(cherche("Images"))
 cherche("Aucune image choisie")
